@@ -57,3 +57,13 @@ COOKIE_DOMAIN = ".schnackenburg.de"
 ALLOWED_ORIGINS = "https://*.schnackenburg.de"
 MAIL_FROM = "anmeldung@id.schnackenburg.de"
 MAIL_FROM_NAME = "Schnackenburg"
+
+[[d1_databases]]
+binding = "schnackenburg_id_dev"
+database_name = "schnackenburg-id-dev"
+database_id = "05e56264-96e3-479c-a536-0eda0c2da4e3"
+
+[[d1_databases]]
+binding = "schnackenburg_id_production"
+database_name = "schnackenburg-id-production"
+database_id = "d2891b77-ad5b-4eac-b06e-5c65a0066269"
