@@ -1,0 +1,54 @@
+import { describe, expect, it } from 'vitest'
+import { cookie, normalizeEmail, originAllowed, safeReturn, ulid } from '../src/util.js'
+
+const patterns = ['https://*.schnackenburg.de', 'http://localhost:*']
+
+describe('ulid', () => {
+  it('has the form of the ids of the contents database', () => {
+    expect(ulid()).toMatch(/^[0-7][0-9a-hjkmnp-tv-z]{25}$/)
+  })
+  it('sorts by time', () => {
+    expect(ulid(1_000_000_000_000) < ulid(1_900_000_000_000)).toBe(true)
+  })
+})
+
+describe('normalizeEmail', () => {
+  it('trims and lowers the case', () => expect(normalizeEmail('  Anna@Example.DE ')).toBe('anna@example.de'))
+  it('refuses what is no address', () => {
+    for (const value of ['', 'anna', 'anna@', '@example.de', 'a b@example.de', 'anna@example', null, 42]) expect(normalizeEmail(value)).toBeNull()
+  })
+})
+
+describe('originAllowed', () => {
+  it('matches the patterns', () => {
+    expect(originAllowed('https://fotos.schnackenburg.de', patterns)).toBe(true)
+    expect(originAllowed('https://a.dev.schnackenburg.de', patterns)).toBe(true)
+    expect(originAllowed('http://localhost:5174', patterns)).toBe(true)
+  })
+  it('refuses the rest', () => {
+    for (const origin of ['https://schnackenburg.de', 'https://evil.example', 'https://schnackenburg.de.evil.example', 'http://fotos.schnackenburg.de', 'https://evilschnackenburg.de', null]) {
+      expect(originAllowed(origin, patterns)).toBe(false)
+    }
+  })
+})
+
+describe('safeReturn', () => {
+  it('keeps an address of an allowed origin', () => {
+    expect(safeReturn('https://fotos.schnackenburg.de/album/?a=1', patterns)).toBe('https://fotos.schnackenburg.de/album/?a=1')
+  })
+  it('refuses other sites, other schemes and things that are no address', () => {
+    for (const value of ['https://evil.example/', 'https://fotos.schnackenburg.de.evil.example/', 'javascript:alert(1)', '//evil.example', '/relative', '', null, 3]) {
+      expect(safeReturn(value, patterns)).toBeNull()
+    }
+  })
+  it('refuses an address that hides another host in its user part', () => {
+    expect(safeReturn('https://fotos.schnackenburg.de@evil.example/', patterns)).toBeNull()
+  })
+})
+
+describe('cookie', () => {
+  it('is HttpOnly and SameSite=Lax, Secure when asked, with the domain when given', () => {
+    expect(cookie('a', 'b', { maxAge: 60, secure: true, domain: '.schnackenburg.de' })).toBe('a=b; Path=/; Max-Age=60; HttpOnly; SameSite=Lax; Secure; Domain=.schnackenburg.de')
+    expect(cookie('a', 'b', { maxAge: 0, secure: false })).toBe('a=b; Path=/; Max-Age=0; HttpOnly; SameSite=Lax')
+  })
+})

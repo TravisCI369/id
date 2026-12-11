@@ -1,0 +1,59 @@
+name = "schnackenburg-id-worker"
+main = "src/index.ts"
+compatibility_date = "2026-09-01"
+
+# The top level is local development (`npm run dev`, port 8790; the database is a local one, `npm run migrate:local` makes its tables).
+# `dev` and `production` are deployed with `npm run deploy:dev` / `deploy:production`; their names get the environment appended
+# (schnackenburg-id-worker-production). The Worker has no public address of its own: the domain is on DNSimple, so the Pages project in
+# pages/ (id.schnackenburg.de, a CNAME to its pages.dev address) forwards everything to the Worker through a service binding.
+# Secrets are not here: .secrets/dev locally, `wrangler secret put` deployed: JWT_PRIVATE_KEY (`npm run generate-key`) and BREVO_API_KEY.
+# Bindings and vars are not inherited by [env.*]: every environment declares its own.
+#
+# Once per environment: `npx wrangler d1 create schnackenburg-id-<environment>` and the database_id it prints goes in below.
+
+[[d1_databases]]
+binding = "DB"
+database_name = "schnackenburg-id-local"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+ENVIRONMENT = "development"
+ISSUER = "http://localhost:8790"
+ALLOWED_ORIGINS = "http://localhost:*"
+MAIL_FROM = "anmeldung@id.schnackenburg.de"
+MAIL_FROM_NAME = "Schnackenburg"
+
+[env.dev]
+workers_dev = false
+
+[[env.dev.d1_databases]]
+binding = "DB"
+database_name = "schnackenburg-id-dev"
+database_id = "REPLACE-WITH-THE-ID-FROM-wrangler-d1-create"
+migrations_dir = "migrations"
+
+[env.dev.vars]
+ENVIRONMENT = "dev"
+ISSUER = "https://id.dev.schnackenburg.de"
+COOKIE_DOMAIN = ".dev.schnackenburg.de"
+ALLOWED_ORIGINS = "https://*.dev.schnackenburg.de,http://localhost:*"
+MAIL_FROM = "anmeldung@id.schnackenburg.de"
+MAIL_FROM_NAME = "Schnackenburg"
+
+[env.production]
+workers_dev = false
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "schnackenburg-id-production"
+database_id = "REPLACE-WITH-THE-ID-FROM-wrangler-d1-create"
+migrations_dir = "migrations"
+
+[env.production.vars]
+ENVIRONMENT = "production"
+ISSUER = "https://id.schnackenburg.de"
+COOKIE_DOMAIN = ".schnackenburg.de"
+ALLOWED_ORIGINS = "https://*.schnackenburg.de"
+MAIL_FROM = "anmeldung@id.schnackenburg.de"
+MAIL_FROM_NAME = "Schnackenburg"

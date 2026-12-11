@@ -1,0 +1,22 @@
+{
+  "name": "id",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8790 --env-file .secrets/dev",
+    "migrate:local": "wrangler d1 migrations apply DB --local",
+    "generate-key": "node scripts/generate-key.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "deploy:dev": "wrangler d1 migrations apply DB --env dev --remote && wrangler deploy --env dev && npm run deploy:pages:dev",
+    "deploy:production": "wrangler d1 migrations apply DB --env production --remote && wrangler deploy --env production && npm run deploy:pages:production",
+    "deploy:pages:dev": "cd pages && cp wrangler.dev.toml wrangler.toml && wrangler pages deploy public --project-name schnackenburg-id-dev --branch main; rm -f wrangler.toml",
+    "deploy:pages:production": "cd pages && cp wrangler.production.toml wrangler.toml && wrangler pages deploy public --project-name schnackenburg-id-production --branch main; rm -f wrangler.toml"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.0",
+    "wrangler": "^4.158.0"
+  }
+}
