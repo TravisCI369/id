@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cookie, normalizeEmail, originAllowed, safeReturn, ulid } from '../src/util.js'
+import { cookie, handleReserved, normalizeEmail, normalizeHandle, originAllowed, safeReturn, ulid } from '../src/util.js'
 
 const patterns = ['https://*.schnackenburg.de', 'http://localhost:*']
 
@@ -50,5 +50,20 @@ describe('cookie', () => {
   it('is HttpOnly and SameSite=Lax, Secure when asked, with the domain when given', () => {
     expect(cookie('a', 'b', { maxAge: 60, secure: true, domain: '.schnackenburg.de' })).toBe('a=b; Path=/; Max-Age=60; HttpOnly; SameSite=Lax; Secure; Domain=.schnackenburg.de')
     expect(cookie('a', 'b', { maxAge: 0, secure: false })).toBe('a=b; Path=/; Max-Age=0; HttpOnly; SameSite=Lax')
+  })
+})
+
+describe('normalizeHandle', () => {
+  it('makes a handle of what is typed', () => {
+    expect(normalizeHandle('Anna Müller')).toBe('anna-mueller')
+    expect(normalizeHandle('  --Straße 7--  ')).toBe('strasse-7')
+    expect(normalizeHandle('bert_99')).toBe('bert-99')
+  })
+  it('refuses what is too short, too long or empty', () => {
+    for (const value of ['ab', '!!!', '', 'x'.repeat(31), null, 5]) expect(normalizeHandle(value)).toBeNull()
+  })
+  it('knows the reserved names', () => {
+    expect(handleReserved('admin')).toBe(true)
+    expect(handleReserved('anna')).toBe(false)
   })
 })

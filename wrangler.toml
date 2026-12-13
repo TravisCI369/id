@@ -2,11 +2,11 @@ name = "schnackenburg-id-worker"
 main = "src/index.ts"
 compatibility_date = "2026-09-01"
 
-# The top level is local development (`npm run dev`, port 8790; the database is a local one, `npm run migrate:local` makes its tables).
+# The top level is local development (`npm run local`, port 8790; the database is a local one, `npm run migrate:local` makes its tables).
 # `dev` and `production` are deployed with `npm run deploy:dev` / `deploy:production`; their names get the environment appended
 # (schnackenburg-id-worker-production). The Worker has no public address of its own: the domain is on DNSimple, so the Pages project in
 # pages/ (id.schnackenburg.de, a CNAME to its pages.dev address) forwards everything to the Worker through a service binding.
-# Secrets are not here: .secrets/dev locally, `wrangler secret put` deployed: JWT_PRIVATE_KEY (`npm run generate-key`) and BREVO_API_KEY.
+# Secrets are not here: .secrets/local locally, `wrangler secret put` deployed: JWT_PRIVATE_KEY (`npm run generate-key`) and BREVO_API_KEY.
 # Bindings and vars are not inherited by [env.*]: every environment declares its own.
 #
 # Once per environment: `npx wrangler d1 create schnackenburg-id-<environment>` and the database_id it prints goes in below.
@@ -30,7 +30,7 @@ workers_dev = false
 [[env.dev.d1_databases]]
 binding = "DB"
 database_name = "schnackenburg-id-dev"
-database_id = "REPLACE-WITH-THE-ID-FROM-wrangler-d1-create"
+database_id = "05e56264-96e3-479c-a536-0eda0c2da4e3"
 migrations_dir = "migrations"
 
 [env.dev.vars]
@@ -47,7 +47,7 @@ workers_dev = false
 [[env.production.d1_databases]]
 binding = "DB"
 database_name = "schnackenburg-id-production"
-database_id = "REPLACE-WITH-THE-ID-FROM-wrangler-d1-create"
+database_id = "d2891b77-ad5b-4eac-b06e-5c65a0066269"
 migrations_dir = "migrations"
 
 [env.production.vars]
@@ -57,13 +57,3 @@ COOKIE_DOMAIN = ".schnackenburg.de"
 ALLOWED_ORIGINS = "https://*.schnackenburg.de"
 MAIL_FROM = "anmeldung@id.schnackenburg.de"
 MAIL_FROM_NAME = "Schnackenburg"
-
-[[d1_databases]]
-binding = "schnackenburg_id_dev"
-database_name = "schnackenburg-id-dev"
-database_id = "05e56264-96e3-479c-a536-0eda0c2da4e3"
-
-[[d1_databases]]
-binding = "schnackenburg_id_production"
-database_name = "schnackenburg-id-production"
-database_id = "d2891b77-ad5b-4eac-b06e-5c65a0066269"

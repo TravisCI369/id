@@ -16,9 +16,9 @@ Single sign-in for all sites of Schnackenburg (`id.schnackenburg.de`). A Cloudfl
 
 ```
 npm install
-npm run generate-key        # prints a key; put it into .secrets/dev as JWT_PRIVATE_KEY='<json>'
+npm run generate-key        # prints a key; put it into .secrets/local as JWT_PRIVATE_KEY='<json>'
 npm run migrate:local
-npm run dev                 # http://localhost:8790, the link is shown on the page, no mail
+npm run local                # http://localhost:8790, the link is shown on the page, no mail
 npm test
 ```
 

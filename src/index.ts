@@ -14,14 +14,14 @@
 
 import { brevoMailer, loginMail, logMailer, type Mailer } from './mail.js'
 import {
-  confirmPage, invalidLinkPage, loginPage, mailFailedPage, notAllowedPage, sentPage, signedInPage, tooManyPage,
+  confirmPage, handlePage, invalidLinkPage, loginPage, mailFailedPage, notAllowedPage, sentPage, signedInPage, tooManyPage,
 } from './pages.js'
 import {
-  accountByEmail, cleanUp, consumeLoginToken, createAccount, createLoginToken, createSession, deleteSession, recordRequest,
-  requestCounts, sessionAccount, SESSION_TTL, LOGIN_TTL, type Account, type D1Database,
+  accountByEmail, accountById, cleanUp, consumeLoginToken, createAccount, createLoginToken, createSession, deleteSession, recordRequest,
+  requestCounts, sessionAccount, setHandle, SESSION_TTL, LOGIN_TTL, type Account, type D1Database,
 } from './store.js'
 import { jwksOf, loadKeys, sign, type Keys } from './tokens.js'
-import { cookie, normalizeEmail, originAllowed, randomToken, readCookie, safeReturn, sha256, splitList, ulid } from './util.js'
+import { cookie, handleReserved, normalizeEmail, normalizeHandle, originAllowed, randomToken, readCookie, safeReturn, sha256, splitList, ulid } from './util.js'
 
 export interface Env {
   DB: D1Database
@@ -176,9 +176,34 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
 
       const secret = randomToken()
       await createSession(env.DB, await sha256(secret), account.id, now)
-      const headers = new Headers({ location: safeReturn(form.get('return'), patterns) ?? `${issuer}/`, 'cache-control': 'no-store' })
+      // Somebody without a name chooses one first, then goes on to where they came from.
+      const returnTo = safeReturn(form.get('return'), patterns)
+      const next = account.handle ? (returnTo ?? `${issuer}/`) : `${issuer}/handle${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ''}`
+      const headers = new Headers({ location: next, 'cache-control': 'no-store' })
       headers.append('set-cookie', sessionCookie(secret, SESSION_TTL / 1000))
       headers.append('set-cookie', tokenCookie(await issueToken(account, await loadKeys(env.JWT_PRIVATE_KEY)), TOKEN_TTL))
+      return new Response(null, { status: 303, headers })
+    }
+
+    if (url.pathname === '/handle' && (request.method === 'GET' || request.method === 'POST')) {
+      const account = await sessionOf()
+      if (!account) return Response.redirect(`${issuer}/`, 303)
+      if (request.method === 'GET') {
+        const returnTo = safeReturn(url.searchParams.get('return'), patterns)
+        return account.handle ? Response.redirect(returnTo ?? `${issuer}/`, 303) : handlePage(returnTo)
+      }
+      if (!fromHere) return new Response('Forbidden', { status: 403 })
+      const form = await request.formData()
+      const returnTo = safeReturn(form.get('return'), patterns)
+      const typed = String(form.get('handle') ?? '')
+      const handle = normalizeHandle(typed)
+      if (!handle) return handlePage(returnTo, 'Ungültiger Name', typed)
+      if (handleReserved(handle)) return handlePage(returnTo, 'Vergeben', typed)
+      const result = await setHandle(env.DB, account.id, handle)
+      if (result === 'taken') return handlePage(returnTo, 'Vergeben', typed)
+      const headers = new Headers({ location: returnTo ?? `${issuer}/`, 'cache-control': 'no-store' })
+      const named = (await accountById(env.DB, account.id)) ?? account
+      headers.append('set-cookie', tokenCookie(await issueToken(named, await loadKeys(env.JWT_PRIVATE_KEY)), TOKEN_TTL))
       return new Response(null, { status: 303, headers })
     }
 

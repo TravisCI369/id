@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --port 8790 --env-file .secrets/dev",
+    "local": "wrangler dev --port 8790 --env-file .secrets/local",
     "migrate:local": "wrangler d1 migrations apply DB --local",
     "generate-key": "node scripts/generate-key.mjs",
     "test": "vitest run",

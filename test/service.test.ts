@@ -90,11 +90,24 @@ describe('using the link', () => {
     expect((await handle(post('/verify', { token }), env)).status).toBe(303)
   })
 
+  it('sends the form of the page by itself, with the one script the page may carry', async () => {
+    const response = await handle(get('/verify?token=abc'), makeEnv())
+    const html = await response.text()
+    const nonce = html.match(/<script nonce="([^"]+)">history\.replaceState\(null, '', '\/'\); document\.forms\[0\]\.submit\(\)<\/script>/)?.[1]
+    expect(nonce).toBeTruthy()
+    expect(response.headers.get('content-security-policy')).toContain(`script-src 'nonce-${nonce}'`)
+    expect(html).toContain('<button type="submit">')
+    // Every response has a nonce of its own.
+    const other = (await (await handle(get('/verify?token=abc'), makeEnv())).text()).match(/nonce="([^"]+)"/)?.[1]
+    expect(other).not.toBe(nonce)
+  })
+
   it('signs in once: two cookies, a token the sites can check, back to where the person came from', async () => {
     const env = makeEnv()
     const response = await signIn(env, { now: () => NOW }, 'a@example.de', { return: 'https://fotos.schnackenburg.de/mein/' })
     expect(response.status).toBe(303)
-    expect(response.headers.get('location')).toBe('https://fotos.schnackenburg.de/mein/')
+    // Nobody without a name goes on before choosing one; the place to return to is kept.
+    expect(response.headers.get('location')).toBe(`${ISSUER}/handle?return=${encodeURIComponent('https://fotos.schnackenburg.de/mein/')}`)
     const lines = response.headers.getSetCookie()
     const session = lines.find((l) => l.startsWith('id_session='))!
     const token = lines.find((l) => l.startsWith('id_token='))!
@@ -114,12 +127,15 @@ describe('using the link', () => {
   })
 
   it('goes back to the service itself without a place to return to, or with one that is not allowed', async () => {
-    expect((await signIn(makeEnv(), {})).headers.get('location')).toBe(`${ISSUER}/`)
+    const named = makeEnv()
+    await named.DB.prepare('INSERT INTO accounts (id, email, handle, created_at) VALUES (?, ?, ?, ?)').bind('01aaaaaaaaaaaaaaaaaaaaaaaa', 'a@example.de', 'anna', 0).run()
+    expect((await signIn(named, {}, 'a@example.de')).headers.get('location')).toBe(`${ISSUER}/`)
+    expect((await signIn(named, {}, 'a@example.de', { return: 'https://fotos.schnackenburg.de/x/' })).headers.get('location')).toBe('https://fotos.schnackenburg.de/x/')
     const env = makeEnv()
     const mailer = fakeMailer()
     await handle(post('/login', { email: 'a@example.de' }), env, { mailer })
     const response = await handle(post('/verify', { token: tokenOf(mailer.sent[0]), return: 'https://evil.example/' }), env)
-    expect(response.headers.get('location')).toBe(`${ISSUER}/`)
+    expect(response.headers.get('location')).toBe(`${ISSUER}/handle`)
   })
 
   it('can be used once', async () => {
@@ -264,5 +280,66 @@ describe('the rest', () => {
     const response = await handle(get('/'), env)
     expect(await response.text()).not.toContain('<script')
     expect(response.headers.get('content-security-policy')).toContain("default-src 'none'")
+    expect(response.headers.get('content-security-policy')).not.toContain('script-src')
+    // `no-referrer` would make browsers send `Origin: null` with the forms of this very page, and the origin check would refuse them.
+    expect(response.headers.get('referrer-policy')).toBe('same-origin')
+  })
+})
+
+describe('choosing a name', () => {
+  const choose = (env: ReturnType<typeof makeEnv>, jar: Record<string, string>, fields: Record<string, string>, now = Date.now()) =>
+    handle(post('/handle', fields, { cookie: cookieHeader({ id_session: jar.id_session }) }), env, { now: () => now })
+
+  it('is asked of somebody without one, who goes on to where they came from, with a token that carries it', async () => {
+    const env = makeEnv()
+    const jar = cookiesOf(await signIn(env, { now: () => NOW }, 'a@example.de'))
+    const page = await handle(get('/handle?return=https://fotos.schnackenburg.de/', { cookie: cookieHeader({ id_session: jar.id_session }) }), env)
+    expect(await page.text()).toContain('name="handle"')
+    const response = await choose(env, jar, { handle: ' Anna Müller ', return: 'https://fotos.schnackenburg.de/' }, NOW)
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe('https://fotos.schnackenburg.de/')
+    const claims = await verify(cookiesOf(response).id_token, jwksOf(await loadKeys(key)), ISSUER, NOW)
+    expect(claims?.handle).toBe('anna-mueller')
+    // And a later sign-in goes straight on.
+    expect((await signIn(env, {}, 'a@example.de')).headers.get('location')).toBe(`${ISSUER}/`)
+  })
+
+  it('is not asked twice, and a name that is set stays', async () => {
+    const env = makeEnv()
+    const jar = cookiesOf(await signIn(env, { now: () => NOW }, 'a@example.de'))
+    await choose(env, jar, { handle: 'anna' }, NOW)
+    const again = await choose(env, jar, { handle: 'other' }, NOW)
+    const claims = await verify(cookiesOf(again).id_token, jwksOf(await loadKeys(key)), ISSUER, NOW)
+    expect(claims?.handle).toBe('anna')
+    const page = await handle(get('/handle', { cookie: cookieHeader({ id_session: jar.id_session }) }), env)
+    expect(page.status).toBe(303)
+  })
+
+  it('refuses a name somebody has, a reserved one, and one that is too short', async () => {
+    const env = makeEnv()
+    const first = cookiesOf(await signIn(env, {}, 'a@example.de'))
+    const second = cookiesOf(await signIn(env, {}, 'b@example.de'))
+    expect((await choose(env, first, { handle: 'anna' })).status).toBe(303)
+    expect((await choose(env, second, { handle: 'Anna' })).status).toBe(400)
+    expect((await choose(env, second, { handle: 'admin' })).status).toBe(400)
+    expect((await choose(env, second, { handle: 'ab' })).status).toBe(400)
+    expect((await choose(env, second, { handle: '!!!' })).status).toBe(400)
+    expect((await choose(env, second, { handle: 'bert' })).status).toBe(303)
+  })
+
+  it('needs a session, and a form from this service', async () => {
+    const env = makeEnv()
+    expect((await handle(post('/handle', { handle: 'anna' }), env)).status).toBe(303)
+    const jar = cookiesOf(await signIn(env, {}))
+    const foreign = await handle(post('/handle', { handle: 'anna' }, { origin: 'https://evil.example', cookie: cookieHeader({ id_session: jar.id_session }) }), env)
+    expect(foreign.status).toBe(403)
+  })
+
+  it('shows up in the answer of /session', async () => {
+    const env = makeEnv()
+    const jar = cookiesOf(await signIn(env, {}))
+    await choose(env, jar, { handle: 'anna' })
+    const answer = await handle(get('/session', { cookie: cookieHeader({ id_session: jar.id_session }) }), env)
+    expect((await answer.json()).handle).toBe('anna')
   })
 })

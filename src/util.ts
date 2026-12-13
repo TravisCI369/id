@@ -80,3 +80,22 @@ export function readCookie(request: Request, name: string): string | undefined {
 
 export const escapeHtml = (text: string): string =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+const UMLAUTS: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', ß: 'ss' }
+export const HANDLE = /^[a-z0-9]+(-[a-z0-9]+)*$/
+const RESERVED = new Set(['id', 'me', 'ich', 'api', 'admin', 'www', 'photos', 'fotos', 'news', 'calendar', 'website', 'editor', 'login', 'logout', 'verify', 'handle', 'session', 'schnackenburg', 'root', 'support', 'mail'])
+
+/** What a person types as a name, as a handle: lower case, umlauts written out, everything else a single hyphen. Null if nothing usable is left. */
+export function normalizeHandle(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const handle = value
+    .toLowerCase()
+    .replace(/[äöüß]/g, (c) => UMLAUTS[c])
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  return handle.length >= 3 && handle.length <= 30 && HANDLE.test(handle) ? handle : null
+}
+
+export const handleReserved = (handle: string): boolean => RESERVED.has(handle)

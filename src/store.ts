@@ -81,3 +81,14 @@ export async function sessionAccount(db: D1Database, tokenHash: string, now: num
 export async function deleteSession(db: D1Database, tokenHash: string): Promise<void> {
   await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run()
 }
+
+/** Gives an account its handle, once. `taken` if somebody else has it, `set` if the account has one already. */
+export async function setHandle(db: D1Database, accountId: string, handle: string): Promise<'ok' | 'taken' | 'set'> {
+  try {
+    const result = await db.prepare('UPDATE accounts SET handle = ? WHERE id = ? AND handle IS NULL').bind(handle, accountId).run()
+    return result.meta.changes > 0 ? 'ok' : 'set'
+  } catch (error) {
+    if (/unique/i.test(String((error as Error).message))) return 'taken'
+    throw error
+  }
+}
