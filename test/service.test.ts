@@ -52,6 +52,13 @@ describe('asking for a link', () => {
     expect(mailer.sent).toHaveLength(2)
   })
 
+  it('does not limit the links locally', async () => {
+    const env = makeEnv({ ENVIRONMENT: 'development' })
+    const statuses = []
+    for (let i = 0; i < 40; i++) statuses.push((await handle(post('/login', { email: 'a@example.de' }), env, { now: () => NOW })).status)
+    expect(new Set(statuses)).toEqual(new Set([200]))
+  })
+
   it('limits the links for one address', async () => {
     const env = makeEnv()
     const mailer = fakeMailer()
@@ -69,15 +76,23 @@ describe('asking for a link', () => {
     expect((await handle(post('/login', { email: 'a@example.de' }), makeEnv(), { mailer })).status).toBe(502)
   })
 
-  it('sends nothing without a mail provider, except in development, where the link is on the page', async () => {
+  it('sends nothing without a mail provider, except in development, where the link and the code are on the page', async () => {
     expect((await handle(post('/login', { email: 'a@example.de' }), makeEnv(), {})).status).toBe(502)
-    const response = await handle(post('/login', { email: 'a@example.de' }), makeEnv({ ENVIRONMENT: 'development' }), {})
-    expect(await response.text()).toContain(`${ISSUER}/verify?token=`)
+    const env = makeEnv({ ENVIRONMENT: 'development' })
+    const html = await (await handle(post('/login', { email: 'a@example.de' }), env, {})).text()
+    expect(html).toContain(`${ISSUER}/verify?token=`)
+    // the code on the page signs in
+    const code = html.match(/<p>(\d{6})<\/p>/)![1]
+    const ticket = html.match(/name="ticket" value="([^"]+)"/)![1]
+    expect((await handle(post('/code', { ticket, code }), env, {})).status).toBe(303)
   })
 
-  it('never shows the link on the page when a mail goes out', async () => {
-    const response = await handle(post('/login', { email: 'a@example.de' }), makeEnv({ ENVIRONMENT: 'development' }), { mailer: fakeMailer() })
-    expect(await response.text()).not.toContain('/verify')
+  it('never shows the link or the code on the page when a mail goes out', async () => {
+    const mailer = fakeMailer()
+    const response = await handle(post('/login', { email: 'a@example.de' }), makeEnv({ ENVIRONMENT: 'development' }), { mailer })
+    const html = await response.text()
+    expect(html).not.toContain('/verify')
+    expect(html).not.toContain(codeOf(mailer.sent[0]))
   })
 })
 
@@ -386,6 +401,20 @@ describe('the code in the mail', () => {
     expect(Object.keys(cookiesOf(response)).sort()).toEqual(['id_session', 'id_token'])
   })
 
+  it('is typed into six boxes, which the server puts together', async () => {
+    const env = makeEnv()
+    const { mail, ticket, html } = await ask(env, { now: () => NOW })
+    expect(html.match(/name="d"/g)).toHaveLength(6)
+    const digits = new URLSearchParams([['ticket', ticket], ...codeOf(mail).split('').map((d) => ['d', d])])
+    const response = await handle(new Request(`${ISSUER}/code`, { method: 'POST', headers: { origin: ISSUER }, body: digits }), env, { now: () => NOW })
+    expect(response.status).toBe(303)
+  })
+
+  it('puts the one script of the page (spreading a pasted code over the boxes) under a nonce', async () => {
+    const { html } = await ask(makeEnv())
+    expect(html).toMatch(/<script nonce="[^"]+">[\s\S]*requestSubmit/)
+  })
+
   it('uses the link up, and the link the code', async () => {
     const env = makeEnv()
     const first = await ask(env, { now: () => NOW })
@@ -437,43 +466,108 @@ describe('accounts for people without a mail address', () => {
     const e = env()
     expect((await handle(get('/helfen'), e)).status).toBe(303)
     expect((await handle(get('/helfen', await as(e, 'anna@example.de')), e)).status).toBe(403)
-    expect((await handle(post('/helfen/neu', { note: 'Frau Meier' }, await as(e, 'anna@example.de')), e)).status).toBe(403)
+    expect((await handle(post('/helfen/neu', { name: 'Frau Meier' }, await as(e, 'anna@example.de')), e)).status).toBe(403)
     expect((await handle(get('/helfen', await as(e, 'helfer@example.de')), e)).status).toBe(200)
     expect(await (await handle(get('/', await as(e, 'helfer@example.de')), e)).text()).toContain('href="/helfen"')
     expect(await (await handle(get('/', await as(e, 'anna@example.de')), e)).text()).not.toContain('/helfen')
   })
 
-  it('are made with a note, and come with a link as a QR code and for WhatsApp', async () => {
+  it('are made with a name, and come with a link as a QR code (first) and for WhatsApp', async () => {
     const e = env()
-    const response = await handle(post('/helfen/neu', { note: ' Frau Meier ' }, await as(e, 'helfer@example.de')), e, { now: () => NOW })
+    const response = await handle(post('/helfen/neu', { name: ' Frau Meier ' }, await as(e, 'helfer@example.de')), e, { now: () => NOW })
     expect(response.status).toBe(200)
     const html = await response.text()
     expect(html).toContain('Frau Meier')
     expect(html).toContain('<svg')
     expect(html).toContain('https://wa.me/?text=')
+    // two tabs without a script, the QR code is the one that is on
+    expect(html).toMatch(/<input type="radio" name="way" id="way-qr" checked><label class="pill" for="way-qr">QR-Code<\/label>/)
+    expect(html).toMatch(/<input type="radio" name="way" id="way-wa"><label class="pill" for="way-wa">WhatsApp<\/label>/)
+    expect(html).not.toContain('<script')
     expect(html).toContain(encodeURIComponent(`${ISSUER}/einladung?token=${inviteOf(html)}`))
     expect(await (await handle(get('/helfen', await as(e, 'helfer@example.de')), e)).text()).toContain('Frau Meier')
-    expect((await handle(post('/helfen/neu', { note: '  ' }, await as(e, 'helfer@example.de')), e)).status).toBe(400)
+    expect((await handle(post('/helfen/neu', { name: '  ' }, await as(e, 'helfer@example.de')), e)).status).toBe(400)
   })
 
   it('sign in with the link once, for a year, and go on to the place of the site', async () => {
     const e = env()
-    const token = inviteOf(await (await handle(post('/helfen/neu', { note: 'Frau Meier' }, await as(e, 'helfer@example.de')), e, { now: () => NOW })).text())
-    // opening it uses nothing up
-    for (let i = 0; i < 2; i++) expect((await handle(get(`/einladung?token=${token}`), e)).status).toBe(200)
+    const token = inviteOf(await (await handle(post('/helfen/neu', { name: 'Frau Meier' }, await as(e, 'helfer@example.de')), e, { now: () => NOW })).text())
+    // opening it uses nothing up; it shows the name and waits for the click
+    for (let i = 0; i < 2; i++) {
+      const page = await handle(get(`/einladung?token=${token}`), e, { now: () => NOW })
+      expect(page.status).toBe(200)
+      const html = await page.text()
+      expect(html).toContain('<h1>Frau Meier</h1>')
+      expect(html).toContain('Ok, anmelden')
+      expect(html).not.toContain('<script')
+    }
+    expect((await handle(get('/einladung?token=made-up'), e, { now: () => NOW })).status).toBe(400)
     const response = await handle(post('/einladung', { token }), e, { now: () => NOW })
     expect(response.status).toBe(303)
-    // no name yet: it is chosen first, then on to the site
-    expect(response.headers.get('location')).toBe(`${ISSUER}/handle?return=${encodeURIComponent('https://fotos.schnackenburg.de/mein/')}`)
+    // the name came with the account: straight on to the site
+    expect(response.headers.get('location')).toBe('https://fotos.schnackenburg.de/mein/')
+    const claims = await verify(cookiesOf(response).id_token, jwksOf(await loadKeys(key)), ISSUER, NOW)
+    expect(claims).toMatchObject({ handle: 'frau-meier' })
     expect(response.headers.getSetCookie().find((l) => l.startsWith('id_session='))).toContain(`Max-Age=${365 * 86_400}`)
     expect((await handle(post('/einladung', { token }), e, { now: () => NOW })).status).toBe(400)
     const jar = cookiesOf(response)
     expect((await handle(get('/session', { cookie: cookieHeader({ id_session: jar.id_session }) }), e, { now: () => NOW + 300 * 86_400_000 })).status).toBe(200)
   })
 
+  it('get their handle from the name: umlauts written out, a number when it is taken, nothing too short', async () => {
+    const e = env()
+    const helper = await as(e, 'helfer@example.de')
+    const handles = []
+    for (let i = 0; i < 2; i++) {
+      const token = inviteOf(await (await handle(post('/helfen/neu', { name: 'Klaus Dornblüth' }, helper), e, { now: () => NOW + i })).text())
+      const signedIn = await handle(post('/einladung', { token }), e, { now: () => NOW + i })
+      handles.push(((await verify(cookiesOf(signedIn).id_token, jwksOf(await loadKeys(key)), ISSUER, NOW + i)) as { handle: string }).handle)
+    }
+    expect(handles).toEqual(['klaus-dornblueth', 'klaus-dornblueth-2'])
+    // the list shows the name only
+    const list = await (await handle(get('/helfen', helper), e)).text()
+    expect(list).toContain('<span>Klaus Dornblüth</span>')
+    expect(list).not.toContain('klaus-dornblueth')
+    expect((await handle(post('/helfen/neu', { name: 'Al' }, helper), e)).status).toBe(400)
+    expect((await handle(post('/helfen/neu', { name: 'Ein sehr langer Name, der nicht in dreißig Zeichen passt' }, helper), e, { now: () => NOW })).status).toBe(200)
+  })
+
+  it('show the page of a link again as long as it is valid, with the same link', async () => {
+    const e = env()
+    const helper = await as(e, 'helfer@example.de')
+    const first = await (await handle(post('/helfen/neu', { name: 'Frau Meier' }, helper), e, { now: () => NOW })).text()
+    const token = inviteOf(first)
+    const list = await (await handle(get('/helfen', helper), e, { now: () => NOW })).text()
+    const account = list.match(/href="\/helfen\/einladung\?account=([^"]+)">Frau Meier</)![1]
+    const again = await (await handle(get(`/helfen/einladung?account=${account}`, helper), e, { now: () => NOW + 1000 })).text()
+    expect(inviteOf(again)).toBe(token)
+    expect(again).toContain('Frau Meier')
+    // only for helpers
+    expect((await handle(get(`/helfen/einladung?account=${account}`, await as(e, 'anna@example.de')), e, { now: () => NOW })).status).toBe(403)
+    // a new link voids the old one and shows another
+    const second = inviteOf(await (await handle(post('/helfen/link', { account }, helper), e, { now: () => NOW + 2000 })).text())
+    expect(second).not.toBe(token)
+    expect(inviteOf(await (await handle(get(`/helfen/einladung?account=${account}`, helper), e, { now: () => NOW + 3000 })).text())).toBe(second)
+    // the link of the page works
+    expect((await handle(post('/einladung', { token: second }), e, { now: () => NOW + 4000 })).status).toBe(303)
+    // used: no link in the list, and no page
+    const used = await (await handle(get('/helfen', helper), e, { now: () => NOW + 5000 })).text()
+    expect(used).not.toContain('/helfen/einladung?account=')
+    expect((await handle(get(`/helfen/einladung?account=${account}`, helper), e, { now: () => NOW + 5000 })).status).toBe(303)
+  })
+
+  it('show no page for a link that has run out', async () => {
+    const e = env()
+    const helper = await as(e, 'helfer@example.de')
+    await handle(post('/helfen/neu', { name: 'Frau Meier' }, helper), e, { now: () => NOW })
+    const later = await (await handle(get('/helfen', helper), e, { now: () => NOW + 8 * 86_400_000 })).text()
+    expect(later).toContain('<span>Frau Meier</span>')
+    expect(later).not.toContain('/helfen/einladung?account=')
+  })
+
   it('have no address, and are no helpers', async () => {
     const e = env()
-    const token = inviteOf(await (await handle(post('/helfen/neu', { note: 'Frau Meier' }, await as(e, 'helfer@example.de')), e, { now: () => NOW })).text())
+    const token = inviteOf(await (await handle(post('/helfen/neu', { name: 'Frau Meier' }, await as(e, 'helfer@example.de')), e, { now: () => NOW })).text())
     const jar = cookiesOf(await handle(post('/einladung', { token }), e, { now: () => NOW }))
     const cookie = cookieHeader({ id_session: jar.id_session })
     const claims = await verify(jar.id_token, jwksOf(await loadKeys(key)), ISSUER, NOW)
@@ -485,7 +579,7 @@ describe('accounts for people without a mail address', () => {
   it('get a new link when the phone is lost, and the old one is void', async () => {
     const e = env()
     const helper = await as(e, 'helfer@example.de')
-    const first = inviteOf(await (await handle(post('/helfen/neu', { note: 'Frau Meier' }, helper), e, { now: () => NOW })).text())
+    const first = inviteOf(await (await handle(post('/helfen/neu', { name: 'Frau Meier' }, helper), e, { now: () => NOW })).text())
     const list = await (await handle(get('/helfen', helper), e)).text()
     const account = list.match(/name="account" value="([^"]+)"/)![1]
     const again = await handle(post('/helfen/link', { account }, helper), e, { now: () => NOW })
@@ -499,7 +593,7 @@ describe('accounts for people without a mail address', () => {
   it('have a link that runs out after seven days, and only the accounts of helpers get one', async () => {
     const e = env()
     const helper = await as(e, 'helfer@example.de')
-    const token = inviteOf(await (await handle(post('/helfen/neu', { note: 'Frau Meier' }, helper), e, { now: () => NOW })).text())
+    const token = inviteOf(await (await handle(post('/helfen/neu', { name: 'Frau Meier' }, helper), e, { now: () => NOW })).text())
     expect((await handle(post('/einladung', { token }), e, { now: () => NOW + 8 * 86_400_000 })).status).toBe(400)
     const anna = await as(e, 'anna@example.de')
     const own = (await (await handle(get('/', anna), e)).text())
@@ -512,7 +606,7 @@ describe('accounts for people without a mail address', () => {
   it('cannot be asked for from another site', async () => {
     const e = env()
     const helper = await as(e, 'helfer@example.de')
-    expect((await handle(post('/helfen/neu', { note: 'x' }, { ...helper, origin: 'https://evil.example' }), e)).status).toBe(403)
+    expect((await handle(post('/helfen/neu', { name: 'x' }, { ...helper, origin: 'https://evil.example' }), e)).status).toBe(403)
     expect((await handle(post('/einladung', { token: 'x' }, { origin: 'https://evil.example' }), e)).status).toBe(403)
   })
 })

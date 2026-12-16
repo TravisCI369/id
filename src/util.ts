@@ -10,6 +10,12 @@ export function randomToken(bytes = 32): string {
   return toBase64Url(crypto.getRandomValues(new Uint8Array(bytes)))
 }
 
+/** The link token of an invite: made from the number kept with it and a secret of the service, so the database alone does not give it away. */
+export async function inviteToken(secret: string, nonce: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  return toBase64Url(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(`invite:${nonce}`))))
+}
+
 export async function sha256(text: string): Promise<string> {
   return toBase64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text))))
 }
@@ -85,17 +91,26 @@ const UMLAUTS: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', ß: 'ss'
 export const HANDLE = /^[a-z0-9]+(-[a-z0-9]+)*$/
 const RESERVED = new Set(['id', 'me', 'ich', 'api', 'admin', 'www', 'photos', 'fotos', 'news', 'calendar', 'website', 'editor', 'login', 'logout', 'verify', 'handle', 'session', 'schnackenburg', 'root', 'support', 'mail'])
 
-/** What a person types as a name, as a handle: lower case, umlauts written out, everything else a single hyphen. Null if nothing usable is left. */
-export function normalizeHandle(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const handle = value
+const slug = (value: string): string =>
+  value
     .toLowerCase()
     .replace(/[äöüß]/g, (c) => UMLAUTS[c])
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
+
+/** What a person types as a name, as a handle: lower case, umlauts written out, everything else a single hyphen. Null if nothing usable is left. */
+export function normalizeHandle(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const handle = slug(value)
   return handle.length >= 3 && handle.length <= 30 && HANDLE.test(handle) ? handle : null
+}
+
+/** The handle for the full name of a person, shortened to fit. Null if too little is left. */
+export function handleFromName(name: string): string | null {
+  const handle = slug(name).slice(0, 30).replace(/-+$/, '')
+  return handle.length >= 3 && HANDLE.test(handle) ? handle : null
 }
 
 export const handleReserved = (handle: string): boolean => RESERVED.has(handle)

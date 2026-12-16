@@ -126,9 +126,9 @@ export async function setHandle(db: D1Database, accountId: string, handle: strin
 }
 
 /** A link for an account without an address; the ones that were not used are void, so there is one link at a time. */
-export async function createInvite(db: D1Database, tokenHash: string, accountId: string, now: number): Promise<void> {
+export async function createInvite(db: D1Database, tokenHash: string, nonce: string, accountId: string, now: number): Promise<void> {
   await db.prepare('DELETE FROM invites WHERE account_id = ? AND used_at IS NULL').bind(accountId).run()
-  await db.prepare('INSERT INTO invites (token_hash, account_id, expires_at) VALUES (?, ?, ?)').bind(tokenHash, accountId, now + INVITE_TTL).run()
+  await db.prepare('INSERT INTO invites (token_hash, nonce, account_id, expires_at) VALUES (?, ?, ?, ?)').bind(tokenHash, nonce, accountId, now + INVITE_TTL).run()
 }
 
 /** Uses the link up: the account it is for, or null when it is unknown, expired or used. */
@@ -140,15 +140,41 @@ export async function consumeInvite(db: D1Database, tokenHash: string, now: numb
   return row?.account_id ?? null
 }
 
+/** Whom a link is for, without using it up: null when it is unknown, expired or used. */
+export async function inviteAccount(db: D1Database, tokenHash: string, now: number): Promise<HelpedAccount | null> {
+  return db
+    .prepare(`SELECT a.id, a.handle, a.note FROM invites i JOIN accounts a ON a.id = i.account_id WHERE i.token_hash = ? AND i.used_at IS NULL AND i.expires_at > ?`)
+    .bind(tokenHash, now)
+    .first<HelpedAccount>()
+}
+
 export interface HelpedAccount {
   id: string
   handle: string | null
   note: string | null
+  /** There is a link that is still valid, and it can be shown again. */
+  open?: boolean
 }
 
 /** The accounts the helpers made, the newest first. */
-export async function helpedAccounts(db: D1Database): Promise<HelpedAccount[]> {
-  return (await db.prepare('SELECT id, handle, note FROM accounts WHERE created_by IS NOT NULL ORDER BY created_at DESC, id DESC').all<HelpedAccount>()).results
+export async function helpedAccounts(db: D1Database, now: number): Promise<HelpedAccount[]> {
+  const rows = await db
+    .prepare(
+      `SELECT id, handle, note, EXISTS (SELECT 1 FROM invites i WHERE i.account_id = accounts.id AND i.used_at IS NULL AND i.expires_at > ? AND i.nonce IS NOT NULL) AS open
+       FROM accounts WHERE created_by IS NOT NULL ORDER BY created_at DESC, id DESC`,
+    )
+    .bind(now)
+    .all<{ id: string; handle: string | null; note: string | null; open: number }>()
+  return rows.results.map((row) => ({ ...row, open: !!row.open }))
+}
+
+/** The number of the link of an account that is still valid, if it can be made again. */
+export async function openInviteNonce(db: D1Database, accountId: string, now: number): Promise<string | null> {
+  const row = await db
+    .prepare('SELECT nonce FROM invites WHERE account_id = ? AND used_at IS NULL AND expires_at > ? AND nonce IS NOT NULL')
+    .bind(accountId, now)
+    .first<{ nonce: string }>()
+  return row?.nonce ?? null
 }
 
 export async function helpedAccount(db: D1Database, id: string): Promise<Account | null> {

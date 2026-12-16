@@ -22,10 +22,10 @@ import {
 import { qrSvg } from './qr.js'
 import {
   accountByEmail, accountById, cleanUp, consumeCode, consumeInvite, consumeLoginToken, createAccount, createInvite, createLoginToken, createSession, deleteSession,
-  extendSession, helpedAccount, helpedAccounts, HELPED_SESSION_TTL, recordRequest, requestCounts, sessionAccount, setHandle, SESSION_TTL, LOGIN_TTL, type Account, type D1Database,
+  extendSession, helpedAccount, helpedAccounts, HELPED_SESSION_TTL, inviteAccount, openInviteNonce, recordRequest, requestCounts, sessionAccount, setHandle, SESSION_TTL, LOGIN_TTL, type Account, type D1Database,
 } from './store.js'
 import { jwksOf, loadKeys, sign, type Keys } from './tokens.js'
-import { cookie, handleReserved, normalizeEmail, normalizeHandle, originAllowed, randomCode, randomToken, readCookie, safeReturn, sha256, splitList, ulid } from './util.js'
+import { cookie, handleFromName, inviteToken, handleReserved, normalizeEmail, normalizeHandle, originAllowed, randomCode, randomToken, readCookie, safeReturn, sha256, splitList, ulid } from './util.js'
 import { TOKEN_TTL } from './ttl.js'
 
 export interface Env {
@@ -150,7 +150,7 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
 
     if (request.method === 'GET' && url.pathname === '/') {
       const account = await sessionOf()
-      if (account) return signedInPage(account.email ?? account.handle ?? account.note ?? '', isHelper(account))
+      if (account) return signedInPage(account.email ?? account.note ?? account.handle ?? '', isHelper(account))
       return loginPage(safeReturn(url.searchParams.get('return'), patterns))
     }
 
@@ -165,7 +165,8 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
       const emailHash = await sha256(`email:${email}`)
       const ipHash = await sha256(`ip:${request.headers.get('cf-connecting-ip') ?? 'unknown'}`)
       const counts = await requestCounts(env.DB, emailHash, ipHash, now)
-      if (counts.email >= EMAILS_PER_HOUR || counts.ip >= REQUESTS_PER_HOUR_AND_ADDRESS) return tooManyPage()
+      // Locally (ENVIRONMENT = development) there is no limit: testing the login takes more than five links an hour.
+      if (!development && (counts.email >= EMAILS_PER_HOUR || counts.ip >= REQUESTS_PER_HOUR_AND_ADDRESS)) return tooManyPage()
       await recordRequest(env.DB, emailHash, ipHash, now)
       await cleanUp(env.DB, now)
 
@@ -186,7 +187,7 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
         console.error('Sending the mail failed:', error)
         return mailFailedPage()
       }
-      return sentPage(email, ticket, returnTo, development && !env.BREVO_API_KEY && !deps.mailer ? link : undefined)
+      return sentPage(email, ticket, returnTo, development && !env.BREVO_API_KEY && !deps.mailer ? { link, code } : undefined)
     }
 
     if (request.method === 'POST' && url.pathname === '/code') {
@@ -194,7 +195,8 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
       const form = await request.formData()
       const ticket = String(form.get('ticket') ?? '')
       const returnTo = safeReturn(form.get('return'), patterns)
-      const code = String(form.get('code') ?? '').replace(/\s+/g, '')
+      // six boxes (`d`), or one field (`code`)
+      const code = (form.getAll('d').length ? form.getAll('d').join('') : String(form.get('code') ?? '')).replace(/\s+/g, '')
       const email = ticket && /^[0-9]{6}$/.test(code) ? await consumeCode(env.DB, await sha256(`ticket:${ticket}`), await sha256(`code:${ticket}:${code}`), now) : null
       if (!email) return sentPage(null, ticket, returnTo, undefined, 'Falscher Code')
       return signInEmail(email, returnTo)
@@ -220,7 +222,8 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
     if (request.method === 'GET' && url.pathname === '/einladung') {
       const token = url.searchParams.get('token')
       if (!token) return invalidLinkPage()
-      return confirmPage(token, null, '/einladung')
+      const invited = await inviteAccount(env.DB, await sha256(token), now)
+      return invited ? confirmPage(token, null, '/einladung', invited.note ?? invited.handle ?? '') : invalidLinkPage()
     }
 
     if (request.method === 'POST' && url.pathname === '/einladung') {
@@ -237,20 +240,42 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
       const account = await sessionOf()
       if (!account) return Response.redirect(`${issuer}/`, 303)
       if (!isHelper(account)) return notAllowedPage(account.email ?? '')
-      const newLink = async (target: Account, note: string): Promise<Response> => {
-        const token = randomToken()
-        await createInvite(env.DB, await sha256(token), target.id, now)
+      // The handle of a helped person comes from the name the helper typed: that name, or with a number when somebody else has it.
+      const giveHandle = async (accountId: string, name: string): Promise<void> => {
+        const base = handleFromName(name)
+        if (!base) return
+        for (let n = 1; n <= 50; n++) {
+          const suffix = n === 1 ? '' : `-${n}`
+          const handle = base.slice(0, 30 - suffix.length).replace(/-+$/, '') + suffix
+          if (!handleReserved(handle) && (await setHandle(env.DB, accountId, handle)) !== 'taken') return
+        }
+      }
+      const showLink = (token: string, note: string): Response => {
         const link = `${issuer}/einladung?token=${token}`
         return invitePage(note, link, qrSvg(link))
       }
+      const newLink = async (target: Account, note: string): Promise<Response> => {
+        if (!target.handle) await giveHandle(target.id, note)
+        const nonce = randomToken()
+        const token = await inviteToken(env.JWT_PRIVATE_KEY, nonce)
+        await createInvite(env.DB, await sha256(token), nonce, target.id, now)
+        return showLink(token, note)
+      }
 
-      if (request.method === 'GET' && url.pathname === '/helfen') return helpPage(await helpedAccounts(env.DB))
+      if (request.method === 'GET' && url.pathname === '/helfen') return helpPage(await helpedAccounts(env.DB, now))
+      // The page of a link that is still valid, made again from its number.
+      if (request.method === 'GET' && url.pathname === '/helfen/einladung') {
+        const target = await helpedAccount(env.DB, url.searchParams.get('account') ?? '')
+        const nonce = target ? await openInviteNonce(env.DB, target.id, now) : null
+        if (!target || !nonce) return Response.redirect(`${issuer}/helfen`, 303)
+        return showLink(await inviteToken(env.JWT_PRIVATE_KEY, nonce), target.note ?? target.handle ?? '')
+      }
       if (request.method !== 'POST' || !fromHere) return new Response('Forbidden', { status: 403 })
       const form = await request.formData()
 
       if (url.pathname === '/helfen/neu') {
-        const note = String(form.get('note') ?? '').trim().slice(0, 80)
-        if (!note) return helpPage(await helpedAccounts(env.DB), 'Notiz fehlt')
+        const note = String(form.get('name') ?? '').trim().slice(0, 80)
+        if (!handleFromName(note)) return helpPage(await helpedAccounts(env.DB, now), note ? 'Ungültiger Name' : 'Name fehlt', note)
         const id = ulid(now)
         await createAccount(env.DB, id, null, now, note, account.id)
         const made = await helpedAccount(env.DB, id)
@@ -259,7 +284,7 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
       }
       if (url.pathname === '/helfen/link') {
         const target = await helpedAccount(env.DB, String(form.get('account') ?? ''))
-        if (!target) return helpPage(await helpedAccounts(env.DB), 'Konto nicht gefunden')
+        if (!target) return helpPage(await helpedAccounts(env.DB, now), 'Konto nicht gefunden')
         return newLink(target, target.note ?? target.handle ?? '')
       }
     }
