@@ -22,7 +22,7 @@ import {
 import { qrSvg } from './qr.js'
 import {
   accountByEmail, accountById, cleanUp, consumeCode, consumeInvite, consumeLoginToken, createAccount, createInvite, createLoginToken, createSession, deleteSession,
-  extendSession, helpedAccount, helpedAccounts, HELPED_SESSION_TTL, inviteAccount, openInviteNonce, recordRequest, requestCounts, sessionAccount, setHandle, SESSION_TTL, LOGIN_TTL, type Account, type D1Database,
+  extendSession, helpedAccount, helpedAccounts, HELPED_SESSION_TTL, inviteAccount, openInviteNonce, recordRequest, requestCounts, sessionAccount, setHandle, setHidden, SESSION_TTL, LOGIN_TTL, type Account, type D1Database,
 } from './store.js'
 import { jwksOf, loadKeys, sign, type Keys } from './tokens.js'
 import { cookie, handleFromName, inviteToken, handleReserved, normalizeEmail, normalizeHandle, originAllowed, randomCode, randomToken, readCookie, safeReturn, sha256, splitList, ulid } from './util.js'
@@ -57,6 +57,9 @@ export interface Deps {
   now?: () => number
 }
 
+/** Locally, pages of the same network may call the service: a phone that reaches the machine of the developer. */
+const LOCAL_NETWORK_ORIGINS = ['http://192.168.*:*', 'http://10.*:*', 'http://172.*:*', 'http://*.local:*']
+
 const EMAILS_PER_HOUR = 5
 const REQUESTS_PER_HOUR_AND_ADDRESS = 30
 const SESSION_COOKIE = 'id_session'
@@ -75,18 +78,32 @@ function emailAllowed(email: string, env: Env): boolean {
 export async function handle(request: Request, env: Env, deps: Deps = {}): Promise<Response> {
   const url = new URL(request.url)
   const now = (deps.now ?? Date.now)()
-  const issuer = new URL(env.ISSUER).origin
-  const secure = issuer.startsWith('https:')
-  const patterns = splitList(env.ALLOWED_ORIGINS)
-  const origin = request.headers.get('origin')
-  const development = env.ENVIRONMENT === 'development'
+const development = env.ENVIRONMENT === 'development'
+// `iss` of the tokens is the configured address. The address of the links is the one the request came to: locally that is the machine of the
+// developer by its name or its address in the network, so a phone can sign in too. Never so in production.
+const tokenIssuer = new URL(env.ISSUER).origin
+const issuer = development ? url.origin : tokenIssuer
+const secure = issuer.startsWith('https:')
+const patterns = [...splitList(env.ALLOWED_ORIGINS), ...(development ? LOCAL_NETWORK_ORIGINS : [])]
+const origin = request.headers.get('origin')
+/** Locally an address of `localhost` stands for the machine the request came to. */
+const sameMachine = (value: string | undefined): string | undefined => {
+  if (!development || !value) return value
+  try {
+    const address = new URL(value)
+    if (address.hostname === 'localhost') address.hostname = url.hostname
+    return address.toString()
+  } catch {
+    return value
+  }
+}
 
   const sessionCookie = (value: string, maxAge: number) => cookie(SESSION_COOKIE, value, { maxAge, secure })
   const tokenCookie = (value: string, maxAge: number) => cookie(TOKEN_COOKIE, value, { maxAge, secure, domain: env.COOKIE_DOMAIN })
 
   const issueToken = async (account: Account, keys: Keys): Promise<string> => {
     const iat = Math.floor(now / 1000)
-    return sign({ iss: issuer, sub: account.id, iat, exp: iat + TOKEN_TTL, ...(account.handle ? { handle: account.handle } : {}) }, keys)
+    return sign({ iss: tokenIssuer, sub: account.id, iat, exp: iat + TOKEN_TTL, ...(account.handle ? { handle: account.handle } : {}) }, keys)
   }
 
   /** The headers that let a page of an allowed origin read the answer (and send the cookies with the call). */
@@ -232,7 +249,7 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
       const accountId = typeof token === 'string' && token ? await consumeInvite(env.DB, await sha256(token), now) : null
       const account = accountId ? await accountById(env.DB, accountId) : null
       if (!account) return invalidLinkPage()
-      return startSession(account, safeReturn(env.INVITE_RETURN, patterns), HELPED_SESSION_TTL)
+      return startSession(account, safeReturn(sameMachine(env.INVITE_RETURN), patterns), HELPED_SESSION_TTL)
     }
 
     // --- the helpers: accounts for people without a mail address ---
@@ -262,7 +279,7 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
         return showLink(token, note)
       }
 
-      if (request.method === 'GET' && url.pathname === '/helfen') return helpPage(await helpedAccounts(env.DB, now))
+      if (request.method === 'GET' && url.pathname === '/helfen') return helpPage(await helpedAccounts(env.DB, now), undefined, '', url.searchParams.has('alle'))
       // The page of a link that is still valid, made again from its number.
       if (request.method === 'GET' && url.pathname === '/helfen/einladung') {
         const target = await helpedAccount(env.DB, url.searchParams.get('account') ?? '')
@@ -281,6 +298,13 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
         const made = await helpedAccount(env.DB, id)
         if (!made) throw new Error('The account could not be made')
         return newLink(made, note)
+      }
+      if (url.pathname === '/helfen/ausblenden' || url.pathname === '/helfen/einblenden') {
+        const target = await helpedAccount(env.DB, String(form.get('account') ?? ''))
+        if (!target) return helpPage(await helpedAccounts(env.DB, now), 'Konto nicht gefunden')
+        const hide = url.pathname === '/helfen/ausblenden'
+        await setHidden(env.DB, target.id, hide, now)
+        return Response.redirect(`${issuer}/helfen${hide ? '' : '?alle'}`, 303)
       }
       if (url.pathname === '/helfen/link') {
         const target = await helpedAccount(env.DB, String(form.get('account') ?? ''))

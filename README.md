@@ -9,7 +9,7 @@ Single sign-in for all sites of Schnackenburg (`id.schnackenburg.de`). A Cloudfl
 - A site's Worker reads `id_token` and checks it against `/.well-known/jwks.json`. Claims: `iss`, `sub` (account id), `iat`, `exp`, optional `handle`. No address in the token.
 - Expired token: the site's page calls `GET /session` with credentials; while the session lives, a new token cookie is set.
 - `POST /logout` deletes the session and both cookies.
-- Accounts without a mail address: the addresses in `HELPER_EMAILS` may open `/helfen` ("Anmelden helfen"), make an account with the name of the person ("Frau Meier"; the handle is made from it, with a number if it is taken) and get a link as QR code (first tab) or WhatsApp button (`/einladung?token=`, 7 days, once). The link shows the name and waits for one click ("Ok, anmelden"); it signs in for a year after the last use and goes on to `INVITE_RETURN`. The list shows the name as a link to the page of a link that is still valid: the link is not stored, it is made again from a number kept with the invite and `JWT_PRIVATE_KEY` (a new key makes open links void). "Neuer Link" makes another one (the old one is void). Such an account has no address, so it can never be a helper.
+- Accounts without a mail address: the addresses in `HELPER_EMAILS` may open `/helfen` ("Anmelden helfen"), make an account with the name of the person ("Frau Meier"; the handle is made from it, with a number if it is taken) and get a link as QR code (first tab) or WhatsApp button (`/einladung?token=`, 7 days, once). The link shows the name and waits for one click ("Ok, anmelden"); it signs in for a year after the last use and goes on to `INVITE_RETURN`. The list shows the name as a link to the page of a link that is still valid: the link is not stored, it is made again from a number kept with the invite and `JWT_PRIVATE_KEY` (a new key makes open links void). "Neuer Link" makes another one (the old one is void; signed-in devices stay signed in). The × hides a person from the list once the help is done, "Alle anzeigen" lists everybody again ("Einblenden" brings one back); nothing else changes. Such an account has no address, so it can never be a helper.
 - Who may sign in: `ALLOWED_EMAIL_DOMAINS` / `ALLOWED_EMAILS`; both empty means everybody.
 - Rate limits: 5 links per hour and address, 30 requests per hour and IP. Not in local development (`ENVIRONMENT = "development"`).
 
@@ -28,3 +28,7 @@ The pages use the shared style: after changing `style/` run `style/bin/inline id
 ## Deploy
 
 Per environment (`dev`, `production`): see `editor/doc/einrichtung.md`, section *id*.
+
+## Phone in the local network
+
+`npm run local` listens on all addresses. With `ENVIRONMENT = "development"` the service names itself as the request came to it (`http://<ip of the machine>:8790` from a phone), allows pages of the local network (`192.168.*`, `10.*`, `172.*`, `*.local`) as origins and takes `localhost` in `INVITE_RETURN` as the machine the request came to. The tokens keep the configured `ISSUER` as `iss`. In production only the configured address counts.

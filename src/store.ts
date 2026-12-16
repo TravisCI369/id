@@ -154,18 +154,25 @@ export interface HelpedAccount {
   note: string | null
   /** There is a link that is still valid, and it can be shown again. */
   open?: boolean
+  /** The helper has hidden it from the list. */
+  hidden?: boolean
 }
 
 /** The accounts the helpers made, the newest first. */
 export async function helpedAccounts(db: D1Database, now: number): Promise<HelpedAccount[]> {
   const rows = await db
     .prepare(
-      `SELECT id, handle, note, EXISTS (SELECT 1 FROM invites i WHERE i.account_id = accounts.id AND i.used_at IS NULL AND i.expires_at > ? AND i.nonce IS NOT NULL) AS open
+      `SELECT id, handle, note, EXISTS (SELECT 1 FROM invites i WHERE i.account_id = accounts.id AND i.used_at IS NULL AND i.expires_at > ? AND i.nonce IS NOT NULL) AS open, hidden_at IS NOT NULL AS hidden
        FROM accounts WHERE created_by IS NOT NULL ORDER BY created_at DESC, id DESC`,
     )
     .bind(now)
-    .all<{ id: string; handle: string | null; note: string | null; open: number }>()
-  return rows.results.map((row) => ({ ...row, open: !!row.open }))
+    .all<{ id: string; handle: string | null; note: string | null; open: number; hidden: number }>()
+  return rows.results.map((row) => ({ ...row, open: !!row.open, hidden: !!row.hidden }))
+}
+
+/** Hides a helped account from the list of the helpers, or shows it again. Nothing else changes. */
+export async function setHidden(db: D1Database, accountId: string, hidden: boolean, now: number): Promise<void> {
+  await db.prepare('UPDATE accounts SET hidden_at = ? WHERE id = ? AND created_by IS NOT NULL').bind(hidden ? now : null, accountId).run()
 }
 
 /** The number of the link of an account that is still valid, if it can be made again. */

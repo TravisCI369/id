@@ -52,6 +52,26 @@ describe('asking for a link', () => {
     expect(mailer.sent).toHaveLength(2)
   })
 
+  it('locally names itself as the request does, so that a phone in the network can use it; never in production', async () => {
+    const local = makeEnv({ ENVIRONMENT: 'development' })
+    const phone = 'http://192.168.1.20:8790'
+    const sent = await handle(new Request(`${phone}/login`, { method: 'POST', headers: { origin: phone }, body: new URLSearchParams({ email: 'a@example.de' }) }), local, { now: () => NOW })
+    expect(sent.status).toBe(200)
+    expect(await sent.text()).toContain(`${phone}/verify?token=`)
+    // a page of the same network may ask who is signed in
+    const asked = await handle(new Request(`${phone}/session`, { headers: { origin: 'http://192.168.1.20:4001' } }), local, { now: () => NOW })
+    expect(asked.headers.get('access-control-allow-origin')).toBe('http://192.168.1.20:4001')
+    // the tokens keep the configured issuer
+    const jar = cookiesOf(await signIn(local, {}, 'anna@example.de'))
+    expect(await verify(jar.id_token, jwksOf(await loadKeys(key)), ISSUER)).not.toBeNull()
+    // in production the configured address counts, and a page of the network is no allowed origin
+    const production = makeEnv()
+    const shown = await handle(new Request(`${phone}/login`, { method: 'POST', headers: { origin: phone }, body: new URLSearchParams({ email: 'a@example.de' }) }), production, { now: () => NOW, mailer: fakeMailer() })
+    expect(shown.status).toBe(403)
+    const blocked = await handle(new Request(`${ISSUER}/session`, { headers: { origin: 'http://192.168.1.20:4001' } }), production, { now: () => NOW })
+    expect(blocked.headers.get('access-control-allow-origin')).toBeNull()
+  })
+
   it('does not limit the links locally', async () => {
     const env = makeEnv({ ENVIRONMENT: 'development' })
     const statuses = []
@@ -483,7 +503,11 @@ describe('accounts for people without a mail address', () => {
     // two tabs without a script, the QR code is the one that is on
     expect(html).toMatch(/<input type="radio" name="way" id="way-qr" checked><label class="pill" for="way-qr">QR-Code<\/label>/)
     expect(html).toMatch(/<input type="radio" name="way" id="way-wa"><label class="pill" for="way-wa">WhatsApp<\/label>/)
-    expect(html).not.toContain('<script')
+    // the one script shows the chip that copies the link; the link itself is not printed
+    expect(html).toContain('Link kopieren')
+    expect(html).toMatch(/<label class="pill" for="way-link" hidden>Link<\/label>/)
+    expect(html).toMatch(/<script nonce="[^"]+">/)
+    expect(html).not.toMatch(/<p class="meta"[^>]*>https?:/)
     expect(html).toContain(encodeURIComponent(`${ISSUER}/einladung?token=${inviteOf(html)}`))
     expect(await (await handle(get('/helfen', await as(e, 'helfer@example.de')), e)).text()).toContain('Frau Meier')
     expect((await handle(post('/helfen/neu', { name: '  ' }, await as(e, 'helfer@example.de')), e)).status).toBe(400)
@@ -563,6 +587,40 @@ describe('accounts for people without a mail address', () => {
     const later = await (await handle(get('/helfen', helper), e, { now: () => NOW + 8 * 86_400_000 })).text()
     expect(later).toContain('<span>Frau Meier</span>')
     expect(later).not.toContain('/helfen/einladung?account=')
+  })
+
+  it('are hidden from the list when the help is done, and shown again, with nothing else changed', async () => {
+    const e = env()
+    const helper = await as(e, 'helfer@example.de')
+    const token = inviteOf(await (await handle(post('/helfen/neu', { name: 'Frau Meier' }, helper), e, { now: () => NOW })).text())
+    await handle(post('/helfen/neu', { name: 'Herr Schulz' }, helper), e, { now: () => NOW + 1 })
+    const jar = cookiesOf(await handle(post('/einladung', { token }), e, { now: () => NOW }))
+    const listAt = async (path = '/helfen') => (await handle(get(path, helper), e, { now: () => NOW + 10 })).text()
+    const account = (await listAt()).match(/name="account" value="([^"]+)"><button class="pill" type="submit">Neuer Link<\/button><\/form><form method="post" action="\/helfen\/ausblenden">/)
+    expect(account).not.toBeNull()
+    // nothing is hidden: no link to show all
+    expect(await listAt()).not.toContain('Alle anzeigen')
+    const ids = [...(await listAt()).matchAll(/action="\/helfen\/ausblenden"><input type="hidden" name="account" value="([^"]+)"/g)].map((m) => m[1])
+    expect(ids).toHaveLength(2)
+    const hide = await handle(post('/helfen/ausblenden', { account: ids[1] }, helper), e, { now: () => NOW + 20 })
+    expect(hide.status).toBe(303)
+    expect(hide.headers.get('location')).toBe(`${ISSUER}/helfen`)
+    const after = await listAt()
+    expect(after.match(/<li/g)).toHaveLength(1)
+    expect(after).toContain('Alle anzeigen')
+    const all = await listAt('/helfen?alle')
+    expect(all.match(/<li/g)).toHaveLength(2)
+    expect(all).toContain('Einblenden')
+    expect(all).toContain('Ausgeblendete verbergen')
+    const show = await handle(post('/helfen/einblenden', { account: ids[1] }, helper), e, { now: () => NOW + 30 })
+    expect(show.headers.get('location')).toBe(`${ISSUER}/helfen?alle`)
+    expect((await listAt()).match(/<li/g)).toHaveLength(2)
+    // the session of the hidden person is untouched
+    await handle(post('/helfen/ausblenden', { account: ids[0] }, helper), e, { now: () => NOW + 40 })
+    expect((await handle(get('/session', { cookie: cookieHeader({ id_session: jar.id_session }) }), e, { now: () => NOW + 50 })).status).toBe(200)
+    // only helpers, only from here, only for helped accounts
+    expect((await handle(post('/helfen/ausblenden', { account: ids[0] }, await as(e, 'anna@example.de')), e)).status).toBe(403)
+    expect((await handle(post('/helfen/ausblenden', { account: 'nope' }, helper), e)).status).toBe(400)
   })
 
   it('have no address, and are no helpers', async () => {

@@ -11,15 +11,18 @@ main.narrow { max-width: 26rem; margin: var(--edge) auto 4rem; padding: 1.6rem 1
 main.narrow .site-name { display: block; margin: 0 0 1.4rem; }
 main.narrow form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.6rem; margin: 0; }
 main.narrow p { margin: 0 0 1rem; overflow-wrap: anywhere; }
-#way-qr:checked ~ #panel-qr, #way-wa:checked ~ #panel-wa { visibility: visible; }
-.qr { width: 15rem; margin: 0 0 1.2rem; padding: 0.6rem; border-radius: var(--radius); background: #fff; }
+#way-qr:checked ~ #panel-qr, #way-wa:checked ~ #panel-wa, #way-link:checked ~ #panel-link { visibility: visible; }
+.way > .meta { margin-top: 1rem; }
+.qr { width: 15rem; margin: 0; padding: 0.6rem; border-radius: var(--radius); background: #fff; }
 .qr svg { display: block; width: 100%; height: auto; }
 ul.people { display: grid; gap: 0.7rem; margin: 1.6rem 0 0; padding: 0; list-style: none; }
 ul.people li { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; }
 ul.people span, ul.people a { min-width: 0; overflow-wrap: anywhere; }
-ul.people a { color: inherit; text-decoration: none; }
-@media (hover: hover) { ul.people a:hover { text-decoration: underline; } }
+ul.people a { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--text) 30%, transparent); text-underline-offset: 0.2em; }
+@media (hover: hover) { ul.people a:hover { text-decoration-color: currentColor; } }
 ul.people form { display: block; flex: none; }
+ul.people .acts { display: flex; gap: 0.4rem; flex: none; }
+ul.people li.gone { color: var(--muted); }
 ul.people .pill { min-height: 0; padding: 0.2rem 0.75rem; font-size: 0.82rem; white-space: nowrap; }
 `
 
@@ -161,20 +164,43 @@ ${hidden('return', returnTo)}<button class="button block" type="submit">Weiter</
   )
 
 /** The helpers' page: make an account for somebody without a mail address, and a new link for one that exists. */
-export const helpPage = (accounts: HelpedAccount[], message?: string, name = ''): Response =>
-  page(
+export const helpPage = (accounts: HelpedAccount[], message?: string, name = '', showAll = false): Response => {
+  const row = (a: HelpedAccount): string => {
+    const label = h(a.note ?? a.handle ?? '')
+    const id = `<input type="hidden" name="account" value="${h(a.id)}">`
+    const act = (path: string, text: string, aria = ''): string => `<form method="post" action="/helfen/${path}">${id}<button class="pill" type="submit"${aria ? ` aria-label="${aria}"` : ''}>${text}</button></form>`
+    const acts = act('link', 'Neuer Link') + (a.hidden ? act('einblenden', 'Einblenden') : act('ausblenden', '×', 'Ausblenden'))
+    return `<li${a.hidden ? ' class="gone"' : ''}>${a.open ? `<a href="/helfen/einladung?account=${h(a.id)}">${label}</a>` : `<span>${label}</span>`}<div class="acts">${acts}</div></li>`
+  }
+  const shown = showAll ? accounts : accounts.filter((a) => !a.hidden)
+  const toggle = accounts.some((a) => a.hidden) ? `<p><a class="back" href="${showAll ? '/helfen' : '/helfen?alle'}">${showAll ? 'Ausgeblendete verbergen' : 'Alle anzeigen'}</a></p>` : ''
+  return page(
     'Anmelden helfen',
     `<h1>Anmelden helfen</h1>
 ${error(message)}<form method="post" action="/helfen/neu">
 <input class="field" type="text" name="name" value="${h(name)}" placeholder="Name" maxlength="80" autofocus required>
 <button class="button block" type="submit">Anlegen</button>
 </form>
-${accounts.length ? `<ul class="people">${accounts.map((a) => `<li>${a.open ? `<a href="/helfen/einladung?account=${h(a.id)}">${h(a.note ?? a.handle ?? '')}</a>` : `<span>${h(a.note ?? a.handle ?? '')}</span>`}<form method="post" action="/helfen/link"><input type="hidden" name="account" value="${h(a.id)}"><button class="pill" type="submit">Neuer Link</button></form></li>`).join('')}</ul>` : ''}
-<p></p><a class="back" href="/">← Zurück</a>`,
+${shown.length ? `<ul class="people">${shown.map(row).join('')}</ul>` : ''}
+${toggle}<p></p><a class="back" href="/">← Zurück</a>`,
     message ? 400 : 200,
   )
+}
 
-/** The link for one person: as a QR code to scan (first tab), and to send by WhatsApp. The tabs are two radio buttons, no script. */
+const COPY_SCRIPT = `
+const copy = document.getElementById('copy')
+document.getElementById('way-link').hidden = false
+document.querySelector('label[for=way-link]').hidden = false
+copy.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(copy.dataset.link)
+    copy.textContent = 'Kopiert'
+    setTimeout(() => { copy.textContent = 'Link kopieren' }, 1500)
+  } catch {}
+})
+`
+
+/** The link for one person: as a QR code to scan (first tab), and to send by WhatsApp or copy. The tabs are radio buttons; the script only shows the tab that copies the link. */
 export const invitePage = (name: string, link: string, svg: string): Response =>
   page(
     'Anmeldelink',
@@ -182,9 +208,12 @@ export const invitePage = (name: string, link: string, svg: string): Response =>
 <div class="tabs">
 <input type="radio" name="way" id="way-qr" checked><label class="pill" for="way-qr">QR-Code</label>
 <input type="radio" name="way" id="way-wa"><label class="pill" for="way-wa">WhatsApp</label>
-<div class="way" id="panel-qr"><div class="qr">${svg}</div></div>
-<div class="way" id="panel-wa"><a class="button block" href="https://wa.me/?text=${encodeURIComponent(link)}">Per WhatsApp senden</a><p class="meta" style="margin-top:1rem">${h(link)}</p></div>
+<input type="radio" name="way" id="way-link" hidden><label class="pill" for="way-link" hidden>Link</label>
+<div class="way" id="panel-qr"><div class="qr">${svg}</div><p class="meta">7 Tage gültig</p></div>
+<div class="way" id="panel-wa"><a class="button block" href="https://wa.me/?text=${encodeURIComponent(link)}">Per WhatsApp senden</a><p class="meta">7 Tage gültig</p></div>
+<div class="way" id="panel-link"><button class="button block" id="copy" type="button" data-link="${h(link)}">Link kopieren</button><p class="meta">7 Tage gültig</p></div>
 </div>
-<p class="meta">7 Tage gültig</p>
 <a class="back" href="/helfen">← Anmelden helfen</a>`,
+    200,
+    COPY_SCRIPT,
   )
