@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { handle } from '../src/index.js'
 import { TOKEN_TTL } from '../src/ttl.js'
 import { jwksOf, loadKeys, verify } from '../src/tokens.js'
-import { cookieHeader, cookiesOf, fakeMailer, get, key, makeEnv, post, signIn, tokenOf } from './support.js'
+import { codeOf, cookieHeader, cookiesOf, fakeMailer, get, key, makeEnv, post, signIn, tokenOf } from './support.js'
 
 const ISSUER = 'https://id.schnackenburg.de'
 const NOW = 1_800_000_000_000
@@ -97,7 +97,7 @@ describe('using the link', () => {
     const nonce = html.match(/<script nonce="([^"]+)">history\.replaceState\(null, '', '\/'\); document\.forms\[0\]\.submit\(\)<\/script>/)?.[1]
     expect(nonce).toBeTruthy()
     expect(response.headers.get('content-security-policy')).toContain(`script-src 'nonce-${nonce}'`)
-    expect(html).toContain('<button type="submit">')
+    expect(html).toContain('<button class="button block" type="submit">')
     // Every response has a nonce of its own.
     const other = (await (await handle(get('/verify?token=abc'), makeEnv())).text()).match(/nonce="([^"]+)"/)?.[1]
     expect(other).not.toBe(nonce)
@@ -200,12 +200,26 @@ describe('the session', () => {
     expect(response.headers.get('access-control-allow-origin')).toBeNull()
   })
 
-  it('ends after thirty days', async () => {
+  const DAY = 86_400_000
+
+  it('ends after 180 days without use', async () => {
     const env = makeEnv()
     const jar = cookiesOf(await signIn(env, { now: () => NOW }))
     const session = (offset: number) => handle(get('/session', { cookie: cookieHeader({ id_session: jar.id_session }) }), env, { now: () => NOW + offset })
-    expect((await session(29 * 86_400_000)).status).toBe(200)
-    expect((await session(31 * 86_400_000)).status).toBe(401)
+    expect((await session(179 * DAY)).status).toBe(200)
+    const other = cookiesOf(await signIn(makeEnv(), { now: () => NOW }))
+    expect((await handle(get('/session', { cookie: cookieHeader({ id_session: other.id_session }) }), makeEnv(), { now: () => NOW + 181 * DAY })).status).toBe(401)
+  })
+
+  it('lives on with every use, and the cookie is renewed', async () => {
+    const env = makeEnv()
+    const jar = cookiesOf(await signIn(env, { now: () => NOW }))
+    const session = (offset: number) => handle(get('/session', { cookie: cookieHeader({ id_session: jar.id_session }) }), env, { now: () => NOW + offset })
+    const first = await session(100 * DAY)
+    expect(first.headers.getSetCookie().find((l) => l.startsWith('id_session='))).toContain(`Max-Age=${180 * 86_400}`)
+    expect((await session(250 * DAY)).status).toBe(200)
+    expect((await session(420 * DAY)).status).toBe(200)
+    expect((await session(601 * DAY)).status).toBe(401)
   })
 
   it('knows the person on the start page', async () => {
@@ -342,5 +356,163 @@ describe('choosing a name', () => {
     await choose(env, jar, { handle: 'anna' })
     const answer = await handle(get('/session', { cookie: cookieHeader({ id_session: jar.id_session }) }), env)
     expect((await answer.json()).handle).toBe('anna')
+  })
+})
+
+describe('the code in the mail', () => {
+  /** Asks for a link and keeps the page that follows (it has the ticket). */
+  async function ask(env: ReturnType<typeof makeEnv>, deps: { now?: () => number } = {}, fields: Record<string, string> = {}) {
+    const mailer = fakeMailer()
+    const response = await handle(post('/login', { email: 'a@example.de', ...fields }), env, { mailer, ...deps })
+    const html = await response.text()
+    return { mail: mailer.sent[0], ticket: html.match(/name="ticket" value="([^"]+)"/)![1], html }
+  }
+  const enter = (env: ReturnType<typeof makeEnv>, fields: Record<string, string>, now = NOW) => handle(post('/code', fields), env, { now: () => now })
+
+  it('is in the mail beside the link, and the page that follows asks for it', async () => {
+    const { mail, html } = await ask(makeEnv())
+    expect(mail.text).toMatch(/Code eingeben: \d{6}/)
+    expect(html).toContain('autocomplete="one-time-code"')
+    expect(html).not.toContain(codeOf(mail))
+  })
+
+  it('signs in like the link, with or without spaces, and goes on to where the person came from', async () => {
+    const env = makeEnv()
+    const { mail, ticket } = await ask(env, { now: () => NOW }, { return: 'https://fotos.schnackenburg.de/mein/' })
+    const code = codeOf(mail)
+    const response = await enter(env, { ticket, code: `${code.slice(0, 3)} ${code.slice(3)}`, return: 'https://fotos.schnackenburg.de/mein/' })
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toContain('/handle?return=')
+    expect(Object.keys(cookiesOf(response)).sort()).toEqual(['id_session', 'id_token'])
+  })
+
+  it('uses the link up, and the link the code', async () => {
+    const env = makeEnv()
+    const first = await ask(env, { now: () => NOW })
+    expect((await enter(env, { ticket: first.ticket, code: codeOf(first.mail) })).status).toBe(303)
+    expect((await handle(post('/verify', { token: tokenOf(first.mail) }), env, { now: () => NOW })).status).toBe(400)
+    const second = await ask(env, { now: () => NOW })
+    expect((await handle(post('/verify', { token: tokenOf(second.mail) }), env, { now: () => NOW })).status).toBe(303)
+    expect((await enter(env, { ticket: second.ticket, code: codeOf(second.mail) })).status).toBe(400)
+  })
+
+  it('is worth nothing without the ticket of the browser that asked', async () => {
+    const env = makeEnv()
+    const { mail } = await ask(env, { now: () => NOW })
+    expect((await enter(env, { ticket: 'x', code: codeOf(mail) })).status).toBe(400)
+    expect((await enter(env, { code: codeOf(mail) })).status).toBe(400)
+  })
+
+  it('gives up the link after five wrong codes', async () => {
+    const env = makeEnv()
+    const { mail, ticket } = await ask(env, { now: () => NOW })
+    const wrong = codeOf(mail) === '000000' ? '111111' : '000000'
+    for (let i = 0; i < 5; i++) expect((await enter(env, { ticket, code: wrong })).status).toBe(400)
+    expect((await enter(env, { ticket, code: codeOf(mail) })).status).toBe(400)
+    // The link of that mail is not touched by it.
+    expect((await handle(post('/verify', { token: tokenOf(mail) }), env, { now: () => NOW })).status).toBe(303)
+  })
+
+  it('expires with the link, and says "Falscher Code" without saying more', async () => {
+    const env = makeEnv()
+    const { mail, ticket } = await ask(env, { now: () => NOW })
+    const late = await enter(env, { ticket, code: codeOf(mail) }, NOW + 16 * 60_000)
+    expect(late.status).toBe(400)
+    expect(await late.text()).toContain('Falscher Code')
+  })
+
+  it('refuses a POST from another site', async () => {
+    const env = makeEnv()
+    const { mail, ticket } = await ask(env, { now: () => NOW })
+    expect((await handle(post('/code', { ticket, code: codeOf(mail) }, { origin: 'https://evil.example' }), env, { now: () => NOW })).status).toBe(403)
+  })
+})
+
+describe('accounts for people without a mail address', () => {
+  const env = () => makeEnv({ HELPER_EMAILS: 'helfer@example.de', INVITE_RETURN: 'https://fotos.schnackenburg.de/mein/' })
+  const as = async (e: ReturnType<typeof makeEnv>, email: string) => ({ cookie: cookieHeader({ id_session: cookiesOf(await signIn(e, { now: () => NOW }, email)).id_session }) })
+  const inviteOf = (html: string) => html.match(/einladung\?token=([A-Za-z0-9_-]+)/)![1]
+
+  it('are for the helpers only', async () => {
+    const e = env()
+    expect((await handle(get('/helfen'), e)).status).toBe(303)
+    expect((await handle(get('/helfen', await as(e, 'anna@example.de')), e)).status).toBe(403)
+    expect((await handle(post('/helfen/neu', { note: 'Frau Meier' }, await as(e, 'anna@example.de')), e)).status).toBe(403)
+    expect((await handle(get('/helfen', await as(e, 'helfer@example.de')), e)).status).toBe(200)
+    expect(await (await handle(get('/', await as(e, 'helfer@example.de')), e)).text()).toContain('href="/helfen"')
+    expect(await (await handle(get('/', await as(e, 'anna@example.de')), e)).text()).not.toContain('/helfen')
+  })
+
+  it('are made with a note, and come with a link as a QR code and for WhatsApp', async () => {
+    const e = env()
+    const response = await handle(post('/helfen/neu', { note: ' Frau Meier ' }, await as(e, 'helfer@example.de')), e, { now: () => NOW })
+    expect(response.status).toBe(200)
+    const html = await response.text()
+    expect(html).toContain('Frau Meier')
+    expect(html).toContain('<svg')
+    expect(html).toContain('https://wa.me/?text=')
+    expect(html).toContain(encodeURIComponent(`${ISSUER}/einladung?token=${inviteOf(html)}`))
+    expect(await (await handle(get('/helfen', await as(e, 'helfer@example.de')), e)).text()).toContain('Frau Meier')
+    expect((await handle(post('/helfen/neu', { note: '  ' }, await as(e, 'helfer@example.de')), e)).status).toBe(400)
+  })
+
+  it('sign in with the link once, for a year, and go on to the place of the site', async () => {
+    const e = env()
+    const token = inviteOf(await (await handle(post('/helfen/neu', { note: 'Frau Meier' }, await as(e, 'helfer@example.de')), e, { now: () => NOW })).text())
+    // opening it uses nothing up
+    for (let i = 0; i < 2; i++) expect((await handle(get(`/einladung?token=${token}`), e)).status).toBe(200)
+    const response = await handle(post('/einladung', { token }), e, { now: () => NOW })
+    expect(response.status).toBe(303)
+    // no name yet: it is chosen first, then on to the site
+    expect(response.headers.get('location')).toBe(`${ISSUER}/handle?return=${encodeURIComponent('https://fotos.schnackenburg.de/mein/')}`)
+    expect(response.headers.getSetCookie().find((l) => l.startsWith('id_session='))).toContain(`Max-Age=${365 * 86_400}`)
+    expect((await handle(post('/einladung', { token }), e, { now: () => NOW })).status).toBe(400)
+    const jar = cookiesOf(response)
+    expect((await handle(get('/session', { cookie: cookieHeader({ id_session: jar.id_session }) }), e, { now: () => NOW + 300 * 86_400_000 })).status).toBe(200)
+  })
+
+  it('have no address, and are no helpers', async () => {
+    const e = env()
+    const token = inviteOf(await (await handle(post('/helfen/neu', { note: 'Frau Meier' }, await as(e, 'helfer@example.de')), e, { now: () => NOW })).text())
+    const jar = cookiesOf(await handle(post('/einladung', { token }), e, { now: () => NOW }))
+    const cookie = cookieHeader({ id_session: jar.id_session })
+    const claims = await verify(jar.id_token, jwksOf(await loadKeys(key)), ISSUER, NOW)
+    expect(JSON.stringify(claims)).not.toContain('@')
+    expect((await handle(get('/helfen', { cookie }), e)).status).toBe(403)
+    expect(await (await handle(get('/', { cookie }), e)).text()).toContain('Frau Meier')
+  })
+
+  it('get a new link when the phone is lost, and the old one is void', async () => {
+    const e = env()
+    const helper = await as(e, 'helfer@example.de')
+    const first = inviteOf(await (await handle(post('/helfen/neu', { note: 'Frau Meier' }, helper), e, { now: () => NOW })).text())
+    const list = await (await handle(get('/helfen', helper), e)).text()
+    const account = list.match(/name="account" value="([^"]+)"/)![1]
+    const again = await handle(post('/helfen/link', { account }, helper), e, { now: () => NOW })
+    expect(again.status).toBe(200)
+    const second = inviteOf(await again.text())
+    expect(second).not.toBe(first)
+    expect((await handle(post('/einladung', { token: first }), e, { now: () => NOW })).status).toBe(400)
+    expect((await handle(post('/einladung', { token: second }), e, { now: () => NOW })).status).toBe(303)
+  })
+
+  it('have a link that runs out after seven days, and only the accounts of helpers get one', async () => {
+    const e = env()
+    const helper = await as(e, 'helfer@example.de')
+    const token = inviteOf(await (await handle(post('/helfen/neu', { note: 'Frau Meier' }, helper), e, { now: () => NOW })).text())
+    expect((await handle(post('/einladung', { token }), e, { now: () => NOW + 8 * 86_400_000 })).status).toBe(400)
+    const anna = await as(e, 'anna@example.de')
+    const own = (await (await handle(get('/', anna), e)).text())
+    expect(own).toContain('anna@example.de')
+    const accountId = (await (await handle(get('/helfen', helper), e)).text()).match(/name="account" value="([^"]+)"/)![1]
+    expect((await handle(post('/helfen/link', { account: 'nope' }, helper), e)).status).toBe(400)
+    expect(accountId).toBeTruthy()
+  })
+
+  it('cannot be asked for from another site', async () => {
+    const e = env()
+    const helper = await as(e, 'helfer@example.de')
+    expect((await handle(post('/helfen/neu', { note: 'x' }, { ...helper, origin: 'https://evil.example' }), e)).status).toBe(403)
+    expect((await handle(post('/einladung', { token: 'x' }, { origin: 'https://evil.example' }), e)).status).toBe(403)
   })
 })

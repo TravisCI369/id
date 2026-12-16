@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { handle, type Deps, type Env } from '../src/index.js'
 import type { Mail, Mailer } from '../src/mail.js'
 import type { D1Database, D1Statement } from '../src/store.js'
@@ -8,7 +8,7 @@ import { generateKey } from '../src/tokens.js'
 /** A D1 on top of node:sqlite, so the tests run the real SQL of the migrations. */
 export function memoryDb(): D1Database {
   const sqlite = new DatabaseSync(':memory:')
-  sqlite.exec(readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8'))
+  for (const name of readdirSync(new URL('../migrations/', import.meta.url)).sort()) sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8'))
   const statement = (sql: string, values: unknown[] = []): D1Statement => ({
     bind: (...next) => statement(sql, next),
     first: async <T>() => ((sqlite.prepare(sql).get(...(values as never[])) as T | undefined) ?? null),
@@ -70,6 +70,9 @@ export function tokenOf(mail: Mail): string {
   const link = mail.text.match(/https?:\/\/\S+/)![0]
   return new URL(link).searchParams.get('token')!
 }
+
+/** The code in a mail. */
+export const codeOf = (mail: Mail): string => mail.text.match(/Code eingeben: (\d{6})/)![1]
 
 /** Asks for a link and uses it: the response of the sign-in, with the cookies. */
 export async function signIn(env: Env, deps: Deps, email = 'anna@example.de', fields: Record<string, string> = {}): Promise<Response> {

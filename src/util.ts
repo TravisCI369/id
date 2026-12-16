@@ -99,3 +99,8 @@ export function normalizeHandle(value: unknown): string | null {
 }
 
 export const handleReserved = (handle: string): boolean => RESERVED.has(handle)
+
+/** Six digits, for typing. */
+export function randomCode(): string {
+  return String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0')
+}

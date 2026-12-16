@@ -4,24 +4,28 @@
 //   POST /login                    asks for a link by mail (form: email, return)
 //   GET  /verify?token=            the page the link opens: a button, nothing is used up yet
 //   POST /verify                   uses the link up, signs in, sends the person back to `return` (an address of an allowed origin)
+//   POST /code                     the same with the code of the mail, typed in the browser that asked (form: ticket, code, return)
+//   GET  /helfen                   for the helpers: accounts for people without a mail address (POST /helfen/neu, POST /helfen/link)
+//   GET  /einladung?token=         the link a helper hands out; POST /einladung signs in as that account (a year)
 //   GET  /session                  for the other sites (fetch with credentials): who is signed in, and the token cookie is renewed
 //   POST /logout                   signs out: the session is deleted, both cookies go
 //   GET  /.well-known/jwks.json    the public key the sites check the token with
 //
-// Two cookies. `id_session` is the secret of the browser (opaque, 30 days, HttpOnly) and belongs to this address only. `id_token` is
+// Two cookies. `id_session` is the secret of the browser (opaque, 180 days after the last use, HttpOnly) and belongs to this address only. `id_token` is
 // a JWT (an hour, HttpOnly) on COOKIE_DOMAIN (.schnackenburg.de), so every site of the domain sees it; the Worker of such a site reads
 // it and checks it against the public key. When it has expired the site calls /session, which hands out a new one while the session lives.
 
 import { brevoMailer, loginMail, logMailer, type Mailer } from './mail.js'
 import {
-  confirmPage, handlePage, invalidLinkPage, loginPage, mailFailedPage, notAllowedPage, sentPage, signedInPage, tooManyPage,
+  confirmPage, handlePage, helpPage, invalidLinkPage, invitePage, loginPage, mailFailedPage, notAllowedPage, sentPage, signedInPage, tooManyPage,
 } from './pages.js'
+import { qrSvg } from './qr.js'
 import {
-  accountByEmail, accountById, cleanUp, consumeLoginToken, createAccount, createLoginToken, createSession, deleteSession, recordRequest,
-  requestCounts, sessionAccount, setHandle, SESSION_TTL, LOGIN_TTL, type Account, type D1Database,
+  accountByEmail, accountById, cleanUp, consumeCode, consumeInvite, consumeLoginToken, createAccount, createInvite, createLoginToken, createSession, deleteSession,
+  extendSession, helpedAccount, helpedAccounts, HELPED_SESSION_TTL, recordRequest, requestCounts, sessionAccount, setHandle, SESSION_TTL, LOGIN_TTL, type Account, type D1Database,
 } from './store.js'
 import { jwksOf, loadKeys, sign, type Keys } from './tokens.js'
-import { cookie, handleReserved, normalizeEmail, normalizeHandle, originAllowed, randomToken, readCookie, safeReturn, sha256, splitList, ulid } from './util.js'
+import { cookie, handleReserved, normalizeEmail, normalizeHandle, originAllowed, randomCode, randomToken, readCookie, safeReturn, sha256, splitList, ulid } from './util.js'
 import { TOKEN_TTL } from './ttl.js'
 
 export interface Env {
@@ -38,6 +42,10 @@ export interface Env {
   /** Who may sign in: addresses of these domains (comma separated) and these addresses. Both empty: everybody. */
   ALLOWED_EMAIL_DOMAINS?: string
   ALLOWED_EMAILS?: string
+  /** The addresses of the helpers, who make accounts for people without a mail address (/helfen). */
+  HELPER_EMAILS?: string
+  /** Where somebody goes after signing in with the link of a helper, when no place was given (an address of an allowed origin). */
+  INVITE_RETURN?: string
   MAIL_FROM: string
   MAIL_FROM_NAME?: string
   /** `development` shows the link on the page instead of sending a mail (when there is no BREVO_API_KEY). */
@@ -92,6 +100,35 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
     return secret ? sessionAccount(env.DB, await sha256(secret), now) : null
   }
 
+  const isHelper = (account: Account | null): boolean => !!account?.email && splitList(env.HELPER_EMAILS).map((e) => e.toLowerCase()).includes(account.email)
+
+  /** Starts a session for the account: both cookies, then on to the choice of a name, or back to where the person came from. */
+  const startSession = async (account: Account, returnTo: string | null, ttl: number): Promise<Response> => {
+    const secret = randomToken()
+    await createSession(env.DB, await sha256(secret), account.id, now, ttl)
+    // Somebody without a name chooses one first, then goes on to where they came from.
+    const next = account.handle ? (returnTo ?? `${issuer}/`) : `${issuer}/handle${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ''}`
+    const headers = new Headers({ location: next, 'cache-control': 'no-store' })
+    headers.append('set-cookie', sessionCookie(secret, ttl / 1000))
+    headers.append('set-cookie', tokenCookie(await issueToken(account, await loadKeys(env.JWT_PRIVATE_KEY)), TOKEN_TTL))
+    return new Response(null, { status: 303, headers })
+  }
+
+  /** The account of an address (made on the first sign-in), signed in. */
+  const signInEmail = async (email: string, returnTo: string | null): Promise<Response> => {
+    let account = await accountByEmail(env.DB, email)
+    if (!account) {
+      try {
+        await createAccount(env.DB, ulid(now), email, now)
+      } catch {
+        // Two links of a new address used at the same moment: the other one made the account.
+      }
+      account = await accountByEmail(env.DB, email)
+    }
+    if (!account) throw new Error('The account could not be made')
+    return startSession(account, returnTo, SESSION_TTL)
+  }
+
   // A form of this service is posted from this service. A browser always says where a POST comes from.
   const fromHere = !origin || origin === issuer
   // The calls of the other sites (session, logout) come from an allowed origin, or from here.
@@ -113,7 +150,7 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
 
     if (request.method === 'GET' && url.pathname === '/') {
       const account = await sessionOf()
-      if (account) return signedInPage(account.email)
+      if (account) return signedInPage(account.email ?? account.handle ?? account.note ?? '', isHelper(account))
       return loginPage(safeReturn(url.searchParams.get('return'), patterns))
     }
 
@@ -138,16 +175,29 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
         return mailFailedPage()
       }
       const token = randomToken()
-      await createLoginToken(env.DB, await sha256(token), email, now)
+      const ticket = randomToken()
+      const code = randomCode()
+      await createLoginToken(env.DB, await sha256(token), await sha256(`ticket:${ticket}`), await sha256(`code:${ticket}:${code}`), email, now)
       const link = `${issuer}/verify?token=${token}${returnTo ? `&return=${encodeURIComponent(returnTo)}` : ''}`
-      const mail = loginMail(link, LOGIN_TTL / 60000)
+      const mail = loginMail(link, code, LOGIN_TTL / 60000)
       try {
         await mailer.send({ to: email, ...mail })
       } catch (error) {
         console.error('Sending the mail failed:', error)
         return mailFailedPage()
       }
-      return sentPage(email, development && !env.BREVO_API_KEY && !deps.mailer ? link : undefined)
+      return sentPage(email, ticket, returnTo, development && !env.BREVO_API_KEY && !deps.mailer ? link : undefined)
+    }
+
+    if (request.method === 'POST' && url.pathname === '/code') {
+      if (!fromHere) return new Response('Forbidden', { status: 403 })
+      const form = await request.formData()
+      const ticket = String(form.get('ticket') ?? '')
+      const returnTo = safeReturn(form.get('return'), patterns)
+      const code = String(form.get('code') ?? '').replace(/\s+/g, '')
+      const email = ticket && /^[0-9]{6}$/.test(code) ? await consumeCode(env.DB, await sha256(`ticket:${ticket}`), await sha256(`code:${ticket}:${code}`), now) : null
+      if (!email) return sentPage(null, ticket, returnTo, undefined, 'Falscher Code')
+      return signInEmail(email, returnTo)
     }
 
     if (request.method === 'GET' && url.pathname === '/verify') {
@@ -163,26 +213,55 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
       const email = typeof token === 'string' && token ? await consumeLoginToken(env.DB, await sha256(token), now) : null
       if (!email) return invalidLinkPage()
 
-      let account = await accountByEmail(env.DB, email)
-      if (!account) {
-        try {
-          await createAccount(env.DB, ulid(now), email, now)
-        } catch {
-          // Two links of a new address used at the same moment: the other one made the account.
-        }
-        account = await accountByEmail(env.DB, email)
-      }
-      if (!account) throw new Error('The account could not be made')
+      return signInEmail(email, safeReturn(form.get('return'), patterns))
+    }
 
-      const secret = randomToken()
-      await createSession(env.DB, await sha256(secret), account.id, now)
-      // Somebody without a name chooses one first, then goes on to where they came from.
-      const returnTo = safeReturn(form.get('return'), patterns)
-      const next = account.handle ? (returnTo ?? `${issuer}/`) : `${issuer}/handle${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ''}`
-      const headers = new Headers({ location: next, 'cache-control': 'no-store' })
-      headers.append('set-cookie', sessionCookie(secret, SESSION_TTL / 1000))
-      headers.append('set-cookie', tokenCookie(await issueToken(account, await loadKeys(env.JWT_PRIVATE_KEY)), TOKEN_TTL))
-      return new Response(null, { status: 303, headers })
+    // --- the link of a helper: signs in as an account that has no address ---
+    if (request.method === 'GET' && url.pathname === '/einladung') {
+      const token = url.searchParams.get('token')
+      if (!token) return invalidLinkPage()
+      return confirmPage(token, null, '/einladung')
+    }
+
+    if (request.method === 'POST' && url.pathname === '/einladung') {
+      if (!fromHere) return new Response('Forbidden', { status: 403 })
+      const token = (await request.formData()).get('token')
+      const accountId = typeof token === 'string' && token ? await consumeInvite(env.DB, await sha256(token), now) : null
+      const account = accountId ? await accountById(env.DB, accountId) : null
+      if (!account) return invalidLinkPage()
+      return startSession(account, safeReturn(env.INVITE_RETURN, patterns), HELPED_SESSION_TTL)
+    }
+
+    // --- the helpers: accounts for people without a mail address ---
+    if (url.pathname === '/helfen' || url.pathname.startsWith('/helfen/')) {
+      const account = await sessionOf()
+      if (!account) return Response.redirect(`${issuer}/`, 303)
+      if (!isHelper(account)) return notAllowedPage(account.email ?? '')
+      const newLink = async (target: Account, note: string): Promise<Response> => {
+        const token = randomToken()
+        await createInvite(env.DB, await sha256(token), target.id, now)
+        const link = `${issuer}/einladung?token=${token}`
+        return invitePage(note, link, qrSvg(link))
+      }
+
+      if (request.method === 'GET' && url.pathname === '/helfen') return helpPage(await helpedAccounts(env.DB))
+      if (request.method !== 'POST' || !fromHere) return new Response('Forbidden', { status: 403 })
+      const form = await request.formData()
+
+      if (url.pathname === '/helfen/neu') {
+        const note = String(form.get('note') ?? '').trim().slice(0, 80)
+        if (!note) return helpPage(await helpedAccounts(env.DB), 'Notiz fehlt')
+        const id = ulid(now)
+        await createAccount(env.DB, id, null, now, note, account.id)
+        const made = await helpedAccount(env.DB, id)
+        if (!made) throw new Error('The account could not be made')
+        return newLink(made, note)
+      }
+      if (url.pathname === '/helfen/link') {
+        const target = await helpedAccount(env.DB, String(form.get('account') ?? ''))
+        if (!target) return helpPage(await helpedAccounts(env.DB), 'Konto nicht gefunden')
+        return newLink(target, target.note ?? target.handle ?? '')
+      }
     }
 
     if (url.pathname === '/handle' && (request.method === 'GET' || request.method === 'POST')) {
@@ -217,6 +296,10 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
       }
       const keys = await loadKeys(env.JWT_PRIVATE_KEY)
       const headers = new Headers({ ...cors(), 'content-type': 'application/json', 'cache-control': 'no-store' })
+      // Every use lets the session live on, and the cookie with it.
+      const secret = readCookie(request, SESSION_COOKIE)
+      const ttl = secret ? await extendSession(env.DB, await sha256(secret), now) : null
+      if (secret && ttl) headers.append('set-cookie', sessionCookie(secret, ttl / 1000))
       headers.append('set-cookie', tokenCookie(await issueToken(account, keys), TOKEN_TTL))
       return new Response(JSON.stringify({ sub: account.id, handle: account.handle, exp: Math.floor(now / 1000) + TOKEN_TTL }), { status: 200, headers })
     }

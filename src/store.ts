@@ -13,13 +13,24 @@ export interface D1Database {
 
 export interface Account {
   id: string
-  email: string
+  /** Empty for an account a helper made for somebody without a mail address. */
+  email: string | null
   handle: string | null
   created_at: number
+  note: string | null
 }
 
+const COLUMNS = 'id, email, handle, created_at, note'
+
 export const LOGIN_TTL = 15 * 60 * 1000
-export const SESSION_TTL = 30 * 24 * 60 * 60 * 1000
+const DAY = 24 * 60 * 60 * 1000
+/** A session lasts this long after its last use. */
+export const SESSION_TTL = 180 * DAY
+/** The same for an account a helper made: the phone is the key, so it is not asked again for a year. */
+export const HELPED_SESSION_TTL = 365 * DAY
+export const INVITE_TTL = 7 * DAY
+/** Wrong codes a link survives. */
+export const CODE_ATTEMPTS = 5
 const HOUR = 60 * 60 * 1000
 
 /** How many links were asked for in the last hour for this address and from this network address. */
@@ -39,10 +50,25 @@ export async function cleanUp(db: D1Database, now: number): Promise<void> {
   await db.prepare('DELETE FROM login_requests WHERE at < ?').bind(now - 24 * HOUR).run()
   await db.prepare('DELETE FROM login_tokens WHERE expires_at < ?').bind(now).run()
   await db.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now).run()
+  await db.prepare('DELETE FROM invites WHERE expires_at < ?').bind(now).run()
 }
 
-export async function createLoginToken(db: D1Database, tokenHash: string, email: string, now: number): Promise<void> {
-  await db.prepare('INSERT INTO login_tokens (token_hash, email, expires_at) VALUES (?, ?, ?)').bind(tokenHash, email, now + LOGIN_TTL).run()
+export async function createLoginToken(db: D1Database, tokenHash: string, ticketHash: string, codeHash: string, email: string, now: number): Promise<void> {
+  await db
+    .prepare('INSERT INTO login_tokens (token_hash, ticket_hash, code_hash, email, expires_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(tokenHash, ticketHash, codeHash, email, now + LOGIN_TTL)
+    .run()
+}
+
+/** Uses the link up by its code: the address, or null when the code is wrong (it counts) or the link is used, expired or has had too many wrong codes. */
+export async function consumeCode(db: D1Database, ticketHash: string, codeHash: string, now: number): Promise<string | null> {
+  const row = await db
+    .prepare('UPDATE login_tokens SET used_at = ? WHERE ticket_hash = ? AND code_hash = ? AND used_at IS NULL AND expires_at > ? AND attempts < ? RETURNING email')
+    .bind(now, ticketHash, codeHash, now, CODE_ATTEMPTS)
+    .first<{ email: string }>()
+  if (row) return row.email
+  await db.prepare('UPDATE login_tokens SET attempts = attempts + 1 WHERE ticket_hash = ? AND used_at IS NULL').bind(ticketHash).run()
+  return null
 }
 
 /** Uses the link up: the address it was made for, or null when it is unknown, expired or used already. In one statement, so that two clicks cannot both win. */
@@ -55,25 +81,31 @@ export async function consumeLoginToken(db: D1Database, tokenHash: string, now: 
 }
 
 export async function accountByEmail(db: D1Database, email: string): Promise<Account | null> {
-  return db.prepare('SELECT id, email, handle, created_at FROM accounts WHERE email = ?').bind(email).first<Account>()
+  return db.prepare(`SELECT ${COLUMNS} FROM accounts WHERE email = ?`).bind(email).first<Account>()
 }
 
 export async function accountById(db: D1Database, id: string): Promise<Account | null> {
-  return db.prepare('SELECT id, email, handle, created_at FROM accounts WHERE id = ?').bind(id).first<Account>()
+  return db.prepare(`SELECT ${COLUMNS} FROM accounts WHERE id = ?`).bind(id).first<Account>()
 }
 
-export async function createAccount(db: D1Database, id: string, email: string, now: number): Promise<void> {
-  await db.prepare('INSERT INTO accounts (id, email, created_at) VALUES (?, ?, ?)').bind(id, email, now).run()
+export async function createAccount(db: D1Database, id: string, email: string | null, now: number, note: string | null = null, createdBy: string | null = null): Promise<void> {
+  await db.prepare('INSERT INTO accounts (id, email, created_at, note, created_by) VALUES (?, ?, ?, ?, ?)').bind(id, email, now, note, createdBy).run()
 }
 
-export async function createSession(db: D1Database, tokenHash: string, accountId: string, now: number): Promise<void> {
-  await db.prepare('INSERT INTO sessions (token_hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)').bind(tokenHash, accountId, now, now + SESSION_TTL).run()
+export async function createSession(db: D1Database, tokenHash: string, accountId: string, now: number, ttl = SESSION_TTL): Promise<void> {
+  await db.prepare('INSERT INTO sessions (token_hash, account_id, created_at, expires_at, ttl) VALUES (?, ?, ?, ?, ?)').bind(tokenHash, accountId, now, now + ttl, ttl).run()
+}
+
+/** Every use of a session lets it live on for its `ttl`: the lifetime it had, or null when it has ended. */
+export async function extendSession(db: D1Database, tokenHash: string, now: number): Promise<number | null> {
+  const row = await db.prepare('UPDATE sessions SET expires_at = ? + ttl WHERE token_hash = ? AND expires_at > ? RETURNING ttl').bind(now, tokenHash, now).first<{ ttl: number }>()
+  return row?.ttl ?? null
 }
 
 /** The account a session cookie belongs to, if the session exists and has not expired. */
 export async function sessionAccount(db: D1Database, tokenHash: string, now: number): Promise<Account | null> {
   return db
-    .prepare('SELECT a.id, a.email, a.handle, a.created_at FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?')
+    .prepare('SELECT a.id, a.email, a.handle, a.created_at, a.note FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?')
     .bind(tokenHash, now)
     .first<Account>()
 }
@@ -91,4 +123,34 @@ export async function setHandle(db: D1Database, accountId: string, handle: strin
     if (/unique/i.test(String((error as Error).message))) return 'taken'
     throw error
   }
+}
+
+/** A link for an account without an address; the ones that were not used are void, so there is one link at a time. */
+export async function createInvite(db: D1Database, tokenHash: string, accountId: string, now: number): Promise<void> {
+  await db.prepare('DELETE FROM invites WHERE account_id = ? AND used_at IS NULL').bind(accountId).run()
+  await db.prepare('INSERT INTO invites (token_hash, account_id, expires_at) VALUES (?, ?, ?)').bind(tokenHash, accountId, now + INVITE_TTL).run()
+}
+
+/** Uses the link up: the account it is for, or null when it is unknown, expired or used. */
+export async function consumeInvite(db: D1Database, tokenHash: string, now: number): Promise<string | null> {
+  const row = await db
+    .prepare('UPDATE invites SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? RETURNING account_id')
+    .bind(now, tokenHash, now)
+    .first<{ account_id: string }>()
+  return row?.account_id ?? null
+}
+
+export interface HelpedAccount {
+  id: string
+  handle: string | null
+  note: string | null
+}
+
+/** The accounts the helpers made, the newest first. */
+export async function helpedAccounts(db: D1Database): Promise<HelpedAccount[]> {
+  return (await db.prepare('SELECT id, handle, note FROM accounts WHERE created_by IS NOT NULL ORDER BY created_at DESC, id DESC').all<HelpedAccount>()).results
+}
+
+export async function helpedAccount(db: D1Database, id: string): Promise<Account | null> {
+  return db.prepare(`SELECT ${COLUMNS} FROM accounts WHERE id = ? AND created_by IS NOT NULL`).bind(id).first<Account>()
 }
