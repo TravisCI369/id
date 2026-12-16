@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { handle, TOKEN_TTL } from '../src/index.js'
+import { handle } from '../src/index.js'
+import { TOKEN_TTL } from '../src/ttl.js'
 import { jwksOf, loadKeys, verify } from '../src/tokens.js'
 import { cookieHeader, cookiesOf, fakeMailer, get, key, makeEnv, post, signIn, tokenOf } from './support.js'
 

@@ -22,6 +22,7 @@ import {
 } from './store.js'
 import { jwksOf, loadKeys, sign, type Keys } from './tokens.js'
 import { cookie, handleReserved, normalizeEmail, normalizeHandle, originAllowed, randomToken, readCookie, safeReturn, sha256, splitList, ulid } from './util.js'
+import { TOKEN_TTL } from './ttl.js'
 
 export interface Env {
   DB: D1Database
@@ -48,7 +49,6 @@ export interface Deps {
   now?: () => number
 }
 
-export const TOKEN_TTL = 60 * 60
 const EMAILS_PER_HOUR = 5
 const REQUESTS_PER_HOUR_AND_ADDRESS = 30
 const SESSION_COOKIE = 'id_session'
