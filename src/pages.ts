@@ -9,6 +9,8 @@ const LOCAL = `
 body { background: var(--ground); }
 main.narrow { max-width: 26rem; margin: var(--edge) auto 4rem; padding: 1.6rem 1.6rem 2rem; border-radius: var(--radius-panel); background: var(--surface); }
 main.narrow .site-name { display: block; margin: 0 0 1.4rem; }
+main.narrow .site-name + .back { margin-top: -1.4rem; }
+main.narrow .back + h1 { margin-top: 0.2rem; }
 main.narrow form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.6rem; margin: 0; }
 main.narrow p { margin: 0 0 1rem; overflow-wrap: anywhere; }
 #way-qr:checked ~ #panel-qr, #way-wa:checked ~ #panel-wa, #way-link:checked ~ #panel-link { visibility: visible; }
@@ -130,11 +132,11 @@ boxes.forEach((box, i) => {
 `
 
 export const notAllowedPage = (email: string): Response =>
-  page('Nicht zugelassen', `<h1>Nicht zugelassen</h1><p>${h(email)}</p><a class="back" href="/">← Zurück</a>`, 403)
+  page('Nicht zugelassen', `<a class="back" href="/">← Zurück</a><h1>Nicht zugelassen</h1><p>${h(email)}</p>`, 403)
 
-export const tooManyPage = (): Response => page('Zu viele Anfragen', '<h1>Zu viele Anfragen</h1><a class="back" href="/">← Zurück</a>', 429)
+export const tooManyPage = (): Response => page('Zu viele Anfragen', '<a class="back" href="/">← Zurück</a><h1>Zu viele Anfragen</h1>', 429)
 
-export const mailFailedPage = (): Response => page('Mail nicht gesendet', '<h1>Mail nicht gesendet</h1><a class="back" href="/">← Zurück</a>', 502)
+export const mailFailedPage = (): Response => page('Mail nicht gesendet', '<a class="back" href="/">← Zurück</a><h1>Mail nicht gesendet</h1>', 502)
 
 /**
  * The link of the mail only shows this page; the POST signs in. A mail program that looks at the link in advance must not use it up,
@@ -151,7 +153,7 @@ export const confirmPage = (token: string, returnTo: string | null, action = '/v
     : page('Anmelden', form(name))
 }
 
-export const invalidLinkPage = (): Response => page('Link ungültig', '<h1>Link ungültig</h1><a class="back" href="/">← Neuen Link anfordern</a>', 400)
+export const invalidLinkPage = (): Response => page('Link ungültig', '<a class="back" href="/">← Neuen Link anfordern</a><h1>Link ungültig</h1>', 400)
 
 export const signedInPage = (who: string, helper = false): Response =>
   page(
@@ -175,13 +177,13 @@ ${hidden('return', returnTo)}<button class="button block" type="submit">Weiter</
 export const profilePage = (name: string, phone: string, message?: string): Response =>
   page(
     'Profil',
-    `<h1>Profil</h1>
+    `<a class="back" href="/">← Zurück</a>
+<h1>Profil</h1>
 ${error(message)}<form class="profile" method="post" action="/profile">
 <input class="field" type="text" name="name" value="${h(name)}" placeholder="Name" aria-label="Name" maxlength="80" autocomplete="name" required>
 <input class="field" type="tel" name="phone" value="${h(phone)}" placeholder="Telefon" aria-label="Telefon" maxlength="30" autocomplete="tel">
 <button class="button block" type="submit">Speichern</button>
-</form>
-<p></p><a class="back" href="/">← Zurück</a>`,
+</form>`,
     message ? 400 : 200,
   )
 
@@ -200,13 +202,14 @@ export const helpPage = (accounts: HelpedAccount[], message?: string, name = '',
   const toggle = accounts.some((a) => a.hidden) ? `<p><a class="back" href="${showAll ? '/helfen' : '/helfen?alle'}">${showAll ? 'Ausgeblendete verbergen' : 'Alle anzeigen'}</a></p>` : ''
   return page(
     'Anmelden helfen',
-    `<h1>Anmelden helfen</h1>
+    `<a class="back" href="/">← Zurück</a>
+<h1>Anmelden helfen</h1>
 ${error(message)}<form method="post" action="/helfen/neu">
 <input class="field" type="text" name="name" value="${h(name)}" placeholder="Name" maxlength="80" autofocus required>
 <button class="button block" type="submit">Anlegen</button>
 </form>
 ${shown.length ? `<ul class="people">${shown.map(row).join('')}</ul>` : ''}
-${toggle}<p></p><a class="back" href="/">← Zurück</a>`,
+${toggle}`,
     message ? 400 : 200,
   )
 }
@@ -228,7 +231,8 @@ copy.addEventListener('click', async () => {
 export const invitePage = (name: string, link: string, svg: string): Response =>
   page(
     'Anmeldelink',
-    `<h1>${h(name)}</h1>
+    `<a class="back" href="/helfen">← Anmelden helfen</a>
+<h1>${h(name)}</h1>
 <div class="tabs">
 <input type="radio" name="way" id="way-qr" checked><label class="pill" for="way-qr">QR-Code</label>
 <input type="radio" name="way" id="way-wa"><label class="pill" for="way-wa">WhatsApp</label>
@@ -236,8 +240,7 @@ export const invitePage = (name: string, link: string, svg: string): Response =>
 <div class="way" id="panel-qr"><div class="qr">${svg}</div><p class="meta">7 Tage gültig</p></div>
 <div class="way" id="panel-wa"><a class="button block" href="https://wa.me/?text=${encodeURIComponent(link)}">Per WhatsApp senden</a><p class="meta">7 Tage gültig</p></div>
 <div class="way" id="panel-link"><button class="button block" id="copy" type="button" data-link="${h(link)}">Link kopieren</button><p class="meta">7 Tage gültig</p></div>
-</div>
-<a class="back" href="/helfen">← Anmelden helfen</a>`,
+</div>`,
     200,
     COPY_SCRIPT,
   )
