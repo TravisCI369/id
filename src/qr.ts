@@ -5,5 +5,5 @@ export function qrSvg(text: string): string {
   const code = qrcode(0, 'M')
   code.addData(text)
   code.make()
-  return code.createSvgTag({ cellSize: 4, margin: 2, scalable: true })
+  return code.createSvgTag({ cellSize: 4, margin: 0, scalable: true })
 }

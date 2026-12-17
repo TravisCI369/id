@@ -13,7 +13,8 @@ main.narrow form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.
 main.narrow p { margin: 0 0 1rem; overflow-wrap: anywhere; }
 #way-qr:checked ~ #panel-qr, #way-wa:checked ~ #panel-wa, #way-link:checked ~ #panel-link { visibility: visible; }
 .way > .meta { margin-top: 1rem; }
-.qr { width: 15rem; margin: 0; padding: 0.6rem; border-radius: var(--radius); background: #fff; }
+.qr { margin: 0; background: #fff; }
+@media (prefers-color-scheme: dark) { .qr { padding: 1rem; border-radius: var(--radius); } }
 .qr svg { display: block; width: 100%; height: auto; }
 ul.people { display: grid; gap: 0.7rem; margin: 1.6rem 0 0; padding: 0; list-style: none; }
 ul.people li { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; }
