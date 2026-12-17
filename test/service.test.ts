@@ -330,6 +330,18 @@ describe('the rest', () => {
     expect(await page('https://evil.example/')).not.toContain('name="return"')
   })
 
+  it('sends its icon: green in production, grey elsewhere', async () => {
+    const icon = async (environment: string) => {
+      const response = await handle(get('/icon.svg'), { ...makeEnv(), ENVIRONMENT: environment })
+      expect(response.headers.get('content-type')).toBe('image/svg+xml')
+      return response.text()
+    }
+    expect(await icon('production')).toContain('#94b539')
+    expect(await icon('dev')).toContain('#6b7280')
+    expect(await icon('development')).toContain('#6b7280')
+    expect(await (await handle(get('/'), makeEnv())).text()).toContain('rel="icon" type="image/svg+xml" href="/icon.svg"')
+  })
+
   it('writes no script into any page', async () => {
     const env = makeEnv()
     const response = await handle(get('/'), env)
@@ -705,15 +717,15 @@ describe('accounts for people without a mail address', () => {
     expect(hide.status).toBe(303)
     expect(hide.headers.get('location')).toBe(`${ISSUER}/helfen`)
     const after = await listAt()
-    expect(after.match(/<li/g)).toHaveLength(1)
+    expect(after.match(/<li[ >]/g)).toHaveLength(1)
     expect(after).toContain('Alle anzeigen')
     const all = await listAt('/helfen?alle')
-    expect(all.match(/<li/g)).toHaveLength(2)
+    expect(all.match(/<li[ >]/g)).toHaveLength(2)
     expect(all).toContain('Einblenden')
     expect(all).toContain('Ausgeblendete verbergen')
     const show = await handle(post('/helfen/einblenden', { account: ids[1] }, helper), e, { now: () => NOW + 30 })
     expect(show.headers.get('location')).toBe(`${ISSUER}/helfen?alle`)
-    expect((await listAt()).match(/<li/g)).toHaveLength(2)
+    expect((await listAt()).match(/<li[ >]/g)).toHaveLength(2)
     // the session of the hidden person is untouched
     await handle(post('/helfen/ausblenden', { account: ids[0] }, helper), e, { now: () => NOW + 40 })
     expect((await handle(get('/session', { cookie: cookieHeader({ id_session: jar.id_session }) }), e, { now: () => NOW + 50 })).status).toBe(200)

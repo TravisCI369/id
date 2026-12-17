@@ -24,6 +24,7 @@ import {
   accountByEmail, accountById, cleanUp, consumeCode, consumeInvite, consumeLoginToken, createAccount, createInvite, createLoginToken, createSession, deleteSession,
   extendSession, helpedAccount, helpedAccounts, HELPED_SESSION_TTL, inviteAccount, openInviteNonce, profileOf, recordRequest, requestCounts, saveProfile, sessionAccount, setHandle, setHidden, touchSeen, SESSION_TTL, LOGIN_TTL, type Account, type D1Database,
 } from './store.js'
+import { ID_ICONS } from './icons.js'
 import { jwksOf, loadKeys, sign, type Keys } from './tokens.js'
 import { cookie, handleFromName, inviteToken, handleReserved, normalizeEmail, originAllowed, randomCode, randomToken, readCookie, safeReturn, sha256, splitList, ulid } from './util.js'
 import { TOKEN_TTL } from './ttl.js'
@@ -182,6 +183,10 @@ const sameMachine = (value: string | undefined): string | undefined => {
       return json(jwksOf(await loadKeys(env.JWT_PRIVATE_KEY)), 200, { 'cache-control': 'public, max-age=3600', 'access-control-allow-origin': '*' })
     }
 
+    // Green for production, grey for every other environment, so that the tabs can be told apart.
+    if (request.method === 'GET' && url.pathname === '/icon.svg') {
+      return new Response(env.ENVIRONMENT === 'production' ? ID_ICONS.production : ID_ICONS.dev, { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' } })
+    }
     if (request.method === 'GET' && url.pathname === '/robots.txt') {
       return new Response('User-agent: *\nDisallow: /\n', { headers: { 'content-type': 'text/plain' } })
     }
