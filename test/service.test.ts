@@ -132,7 +132,7 @@ describe('using the link', () => {
     const nonce = html.match(/<script nonce="([^"]+)">history\.replaceState\(null, '', '\/'\); document\.forms\[0\]\.submit\(\)<\/script>/)?.[1]
     expect(nonce).toBeTruthy()
     expect(response.headers.get('content-security-policy')).toContain(`script-src 'nonce-${nonce}'`)
-    expect(html).toContain('<button class="button block" type="submit">')
+    expect(html).toContain('<button class="button button--xl button--block" type="submit">')
     // Every response has a nonce of its own.
     const other = (await (await handle(get('/verify?token=abc'), makeEnv())).text()).match(/nonce="([^"]+)"/)?.[1]
     expect(other).not.toBe(nonce)
@@ -612,15 +612,14 @@ describe('accounts for people without a mail address', () => {
     expect(html).toContain('<svg')
     expect(html).toContain('https://wa.me/?text=')
     // two tabs without a script, the QR code is the one that is on
-    expect(html).toMatch(/<input type="radio" name="way" id="way-qr" checked><label class="pill" for="way-qr">QR-Code<\/label>/)
-    expect(html).toMatch(/<input type="radio" name="way" id="way-wa"><label class="pill" for="way-wa">WhatsApp<\/label>/)
+    expect(html).toMatch(/<input type="radio" name="way" id="way-qr" checked>.*<label for="way-qr">QR-Code<\/label>/s)
+    expect(html).toMatch(/<input type="radio" name="way" id="way-wa">.*<label for="way-wa">WhatsApp<\/label>/s)
     // the one script shows the chip that copies the link; the link itself is not printed
     expect(html).toContain('Link kopieren')
-    expect(html).toMatch(/<label class="pill" for="way-link" hidden>Link<\/label>/)
+    expect(html).toMatch(/<label for="way-link" hidden>Link<\/label>/)
     expect(html).toMatch(/<script nonce="[^"]+">/)
     expect(html).not.toMatch(/<p class="meta"[^>]*>https?:/)
     expect(html).toContain(encodeURIComponent(`${ISSUER}/einladung?token=${inviteOf(html)}`))
-    expect(await (await handle(get('/helfen', await as(e, 'helfer@example.de')), e)).text()).toContain('Frau Meier')
     expect((await handle(post('/helfen/neu', { name: '  ' }, await as(e, 'helfer@example.de')), e)).status).toBe(400)
   })
 
@@ -653,85 +652,27 @@ describe('accounts for people without a mail address', () => {
     const e = env()
     const helper = await as(e, 'helfer@example.de')
     const handles = []
-    for (let i = 0; i < 2; i++) {
-      const token = inviteOf(await (await handle(post('/helfen/neu', { name: 'Klaus Dornblüth' }, helper), e, { now: () => NOW + i })).text())
+    for (const [i, name] of ['Klaus Dornblüth', 'Klaus Dornblueth'].entries()) {
+      const token = inviteOf(await (await handle(post('/helfen/neu', { name }, helper), e, { now: () => NOW + i })).text())
       const signedIn = await handle(post('/einladung', { token }), e, { now: () => NOW + i })
       handles.push(((await verify(cookiesOf(signedIn).id_token, jwksOf(await loadKeys(key)), ISSUER, NOW + i)) as { handle: string }).handle)
     }
     expect(handles).toEqual(['klaus-dornblueth', 'klaus-dornblueth-2'])
-    // the list shows the name only
-    const list = await (await handle(get('/helfen', helper), e)).text()
-    expect(list).toContain('<span>Klaus Dornblüth</span>')
-    expect(list).not.toContain('klaus-dornblueth')
     expect((await handle(post('/helfen/neu', { name: 'Al' }, helper), e)).status).toBe(400)
     expect((await handle(post('/helfen/neu', { name: 'Ein sehr langer Name, der nicht in dreißig Zeichen passt' }, helper), e, { now: () => NOW })).status).toBe(200)
   })
 
-  it('show the page of a link again as long as it is valid, with the same link', async () => {
+  it('are one account per person: the same name gets another link, and the earlier links stay valid', async () => {
     const e = env()
     const helper = await as(e, 'helfer@example.de')
-    const first = await (await handle(post('/helfen/neu', { name: 'Frau Meier' }, helper), e, { now: () => NOW })).text()
-    const token = inviteOf(first)
-    const list = await (await handle(get('/helfen', helper), e, { now: () => NOW })).text()
-    const account = list.match(/href="\/helfen\/einladung\?account=([^"]+)">Frau Meier</)![1]
-    const again = await (await handle(get(`/helfen/einladung?account=${account}`, helper), e, { now: () => NOW + 1000 })).text()
-    expect(inviteOf(again)).toBe(token)
-    expect(again).toContain('Frau Meier')
-    // only for helpers
-    expect((await handle(get(`/helfen/einladung?account=${account}`, await as(e, 'anna@example.de')), e, { now: () => NOW })).status).toBe(403)
-    // a new link voids the old one and shows another
-    const second = inviteOf(await (await handle(post('/helfen/link', { account }, helper), e, { now: () => NOW + 2000 })).text())
-    expect(second).not.toBe(token)
-    expect(inviteOf(await (await handle(get(`/helfen/einladung?account=${account}`, helper), e, { now: () => NOW + 3000 })).text())).toBe(second)
-    // the link of the page works
-    expect((await handle(post('/einladung', { token: second }), e, { now: () => NOW + 4000 })).status).toBe(303)
-    // used: no link in the list, and no page
-    const used = await (await handle(get('/helfen', helper), e, { now: () => NOW + 5000 })).text()
-    expect(used).not.toContain('/helfen/einladung?account=')
-    expect((await handle(get(`/helfen/einladung?account=${account}`, helper), e, { now: () => NOW + 5000 })).status).toBe(303)
-  })
-
-  it('show no page for a link that has run out', async () => {
-    const e = env()
-    const helper = await as(e, 'helfer@example.de')
-    await handle(post('/helfen/neu', { name: 'Frau Meier' }, helper), e, { now: () => NOW })
-    const later = await (await handle(get('/helfen', helper), e, { now: () => NOW + 8 * 86_400_000 })).text()
-    expect(later).toContain('<span>Frau Meier</span>')
-    expect(later).not.toContain('/helfen/einladung?account=')
-  })
-
-  it('are hidden from the list when the help is done, and shown again, with nothing else changed', async () => {
-    const e = env()
-    const helper = await as(e, 'helfer@example.de')
-    const token = inviteOf(await (await handle(post('/helfen/neu', { name: 'Frau Meier' }, helper), e, { now: () => NOW })).text())
-    await handle(post('/helfen/neu', { name: 'Herr Schulz' }, helper), e, { now: () => NOW + 1 })
-    const jar = cookiesOf(await handle(post('/einladung', { token }), e, { now: () => NOW }))
-    const listAt = async (path = '/helfen') => (await handle(get(path, helper), e, { now: () => NOW + 10 })).text()
-    const account = (await listAt()).match(/name="account" value="([^"]+)"><button class="pill" type="submit">Neuer Link<\/button><\/form><form method="post" action="\/helfen\/ausblenden">/)
-    expect(account).not.toBeNull()
-    // nothing is hidden: no link to show all
-    expect(await listAt()).not.toContain('Alle anzeigen')
-    const ids = [...(await listAt()).matchAll(/action="\/helfen\/ausblenden"><input type="hidden" name="account" value="([^"]+)"/g)].map((m) => m[1])
-    expect(ids).toHaveLength(2)
-    const hide = await handle(post('/helfen/ausblenden', { account: ids[1] }, helper), e, { now: () => NOW + 20 })
-    expect(hide.status).toBe(303)
-    expect(hide.headers.get('location')).toBe(`${ISSUER}/helfen`)
-    const after = await listAt()
-    expect(after.match(/<li[ >]/g)).toHaveLength(1)
-    expect(after).toContain('Alle anzeigen')
-    const all = await listAt('/helfen?alle')
-    expect(all.match(/<li[ >]/g)).toHaveLength(2)
-    expect(all).toContain('Einblenden')
-    expect(all).toContain('Ausgeblendete verbergen')
-    const show = await handle(post('/helfen/einblenden', { account: ids[1] }, helper), e, { now: () => NOW + 30 })
-    expect(show.headers.get('location')).toBe(`${ISSUER}/helfen?alle`)
-    expect((await listAt()).match(/<li[ >]/g)).toHaveLength(2)
-    // the session of the hidden person is untouched
-    await handle(post('/helfen/ausblenden', { account: ids[0] }, helper), e, { now: () => NOW + 40 })
-    expect((await handle(get('/session', { cookie: cookieHeader({ id_session: jar.id_session }) }), e, { now: () => NOW + 50 })).status).toBe(200)
-    // only helpers, only from here, only for helped accounts
-    expect((await handle(post('/helfen/ausblenden', { account: ids[0] }, await as(e, 'anna@example.de')), e)).status).toBe(403)
-    expect((await handle(post('/helfen/ausblenden', { account: 'nope' }, helper), e)).status).toBe(400)
+    const first = inviteOf(await (await handle(post('/helfen/neu', { name: 'Frau Meier' }, helper), e, { now: () => NOW })).text())
+    const second = inviteOf(await (await handle(post('/helfen/neu', { name: ' frau meier ' }, helper), e, { now: () => NOW + 1000 })).text())
+    expect(second).not.toBe(first)
+    const one = cookiesOf(await handle(post('/einladung', { token: first }), e, { now: () => NOW + 2000 }))
+    const two = cookiesOf(await handle(post('/einladung', { token: second }), e, { now: () => NOW + 3000 }))
+    const claims = async (jar: Record<string, string>) => (await verify(jar.id_token, jwksOf(await loadKeys(key)), ISSUER, NOW + 3000)) as { sub: string; handle: string }
+    expect((await claims(one)).sub).toBe((await claims(two)).sub)
+    expect((await claims(two)).handle).toBe('frau-meier')
   })
 
   it('have no address, and are no helpers', async () => {
@@ -745,20 +686,6 @@ describe('accounts for people without a mail address', () => {
     expect(await (await handle(get('/', { cookie }), e)).text()).toContain('Frau Meier')
   })
 
-  it('get a new link when the phone is lost, and the old one is void', async () => {
-    const e = env()
-    const helper = await as(e, 'helfer@example.de')
-    const first = inviteOf(await (await handle(post('/helfen/neu', { name: 'Frau Meier' }, helper), e, { now: () => NOW })).text())
-    const list = await (await handle(get('/helfen', helper), e)).text()
-    const account = list.match(/name="account" value="([^"]+)"/)![1]
-    const again = await handle(post('/helfen/link', { account }, helper), e, { now: () => NOW })
-    expect(again.status).toBe(200)
-    const second = inviteOf(await again.text())
-    expect(second).not.toBe(first)
-    expect((await handle(post('/einladung', { token: first }), e, { now: () => NOW })).status).toBe(400)
-    expect((await handle(post('/einladung', { token: second }), e, { now: () => NOW })).status).toBe(303)
-  })
-
   it('have a link that runs out after seven days, and only the accounts of helpers get one', async () => {
     const e = env()
     const helper = await as(e, 'helfer@example.de')
@@ -767,9 +694,6 @@ describe('accounts for people without a mail address', () => {
     const anna = await as(e, 'anna@example.de')
     const own = (await (await handle(get('/', anna), e)).text())
     expect(own).toContain('Anna Test')
-    const accountId = (await (await handle(get('/helfen', helper), e)).text()).match(/name="account" value="([^"]+)"/)![1]
-    expect((await handle(post('/helfen/link', { account: 'nope' }, helper), e)).status).toBe(400)
-    expect(accountId).toBeTruthy()
   })
 
   it('cannot be asked for from another site', async () => {

@@ -22,11 +22,11 @@ import {
 import { qrSvg } from './qr.js'
 import {
   accountByEmail, accountById, cleanUp, consumeCode, consumeInvite, consumeLoginToken, createAccount, createInvite, createLoginToken, createSession, deleteSession,
-  extendSession, helpedAccount, helpedAccounts, HELPED_SESSION_TTL, inviteAccount, openInviteNonce, profileOf, recordRequest, requestCounts, saveProfile, sessionAccount, setHandle, setHidden, touchSeen, SESSION_TTL, LOGIN_TTL, type Account, type D1Database,
+  extendSession, helpedAccount, helpedAccountByName, HELPED_SESSION_TTL, inviteAccount, profileOf, recordRequest, requestCounts, saveProfile, sessionAccount, setHandle, touchSeen, SESSION_TTL, LOGIN_TTL, type Account, type D1Database,
 } from './store.js'
 import { ID_ICONS } from './icons.js'
 import { jwksOf, loadKeys, sign, type Keys } from './tokens.js'
-import { cookie, handleFromName, inviteToken, handleReserved, normalizeEmail, originAllowed, randomCode, randomToken, readCookie, safeReturn, sha256, splitList, ulid } from './util.js'
+import { cookie, handleFromName, handleReserved, normalizeEmail, originAllowed, randomCode, randomToken, readCookie, safeReturn, sha256, splitList, ulid } from './util.js'
 import { TOKEN_TTL } from './ttl.js'
 
 export interface Env {
@@ -290,44 +290,27 @@ const sameMachine = (value: string | undefined): string | undefined => {
       }
       const newLink = async (target: Account, note: string): Promise<Response> => {
         if (!target.handle) await giveHandle(target.id, note)
-        const nonce = randomToken()
-        const token = await inviteToken(env.JWT_PRIVATE_KEY, nonce)
-        await createInvite(env.DB, await sha256(token), nonce, target.id, now)
+        const token = randomToken()
+        await createInvite(env.DB, await sha256(token), target.id, now)
         return showLink(token, note)
       }
 
-      if (request.method === 'GET' && url.pathname === '/helfen') return helpPage(await helpedAccounts(env.DB, now), undefined, '', url.searchParams.has('alle'))
-      // The page of a link that is still valid, made again from its number.
-      if (request.method === 'GET' && url.pathname === '/helfen/einladung') {
-        const target = await helpedAccount(env.DB, url.searchParams.get('account') ?? '')
-        const nonce = target ? await openInviteNonce(env.DB, target.id, now) : null
-        if (!target || !nonce) return Response.redirect(`${issuer}/helfen`, 303)
-        return showLink(await inviteToken(env.JWT_PRIVATE_KEY, nonce), target.note ?? target.handle ?? '')
-      }
+      if (request.method === 'GET' && url.pathname === '/helfen') return helpPage()
       if (request.method !== 'POST' || !fromHere) return new Response('Forbidden', { status: 403 })
       const form = await request.formData()
 
+      // One account per person: the same name gets another link for the account that is there.
       if (url.pathname === '/helfen/neu') {
         const note = String(form.get('name') ?? '').trim().slice(0, 80)
-        if (!handleFromName(note)) return helpPage(await helpedAccounts(env.DB, now), note ? 'Ungültiger Name' : 'Name fehlt', note)
+        if (!handleFromName(note)) return helpPage(note ? 'Ungültiger Name' : 'Name fehlt', note)
+        const known = await helpedAccountByName(env.DB, note)
+        if (known) return newLink(known, known.name ?? note)
         const id = ulid(now)
         await createAccount(env.DB, id, null, now, note, account.id)
         await saveProfile(env.DB, id, { name: note }, now)
         const made = await helpedAccount(env.DB, id)
         if (!made) throw new Error('The account could not be made')
         return newLink(made, note)
-      }
-      if (url.pathname === '/helfen/ausblenden' || url.pathname === '/helfen/einblenden') {
-        const target = await helpedAccount(env.DB, String(form.get('account') ?? ''))
-        if (!target) return helpPage(await helpedAccounts(env.DB, now), 'Konto nicht gefunden')
-        const hide = url.pathname === '/helfen/ausblenden'
-        await setHidden(env.DB, target.id, hide, now)
-        return Response.redirect(`${issuer}/helfen${hide ? '' : '?alle'}`, 303)
-      }
-      if (url.pathname === '/helfen/link') {
-        const target = await helpedAccount(env.DB, String(form.get('account') ?? ''))
-        if (!target) return helpPage(await helpedAccounts(env.DB, now), 'Konto nicht gefunden')
-        return newLink(target, target.note ?? target.handle ?? '')
       }
     }
 

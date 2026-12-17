@@ -29,7 +29,7 @@ describe('the migration of the profiles', () => {
   it('makes the name a helper typed the name of the person, and keeps the rest', () => {
     const db = new DatabaseSync(':memory:')
     db.exec('PRAGMA foreign_keys = ON')
-    for (const name of ['0001_init.sql', '0002_codes_and_helpers.sql', '0003_invite_nonce.sql', '0004_helper_hidden.sql']) {
+    for (const name of ['0001_init.sql', '0002_codes_and_helpers.sql']) {
       try {
         db.exec(sql(name))
       } catch {

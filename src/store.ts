@@ -149,10 +149,9 @@ export async function setHandle(db: D1Database, accountId: string, handle: strin
   }
 }
 
-/** A link for an account without an address; the ones that were not used are void, so there is one link at a time. */
-export async function createInvite(db: D1Database, tokenHash: string, nonce: string, accountId: string, now: number): Promise<void> {
-  await db.prepare('DELETE FROM invites WHERE account_id = ? AND used_at IS NULL').bind(accountId).run()
-  await db.prepare('INSERT INTO invites (token_hash, nonce, account_id, expires_at) VALUES (?, ?, ?, ?)').bind(tokenHash, nonce, accountId, now + INVITE_TTL).run()
+/** A link for an account without an address. Links made earlier stay valid. */
+export async function createInvite(db: D1Database, tokenHash: string, accountId: string, now: number): Promise<void> {
+  await db.prepare('INSERT INTO invites (token_hash, account_id, expires_at) VALUES (?, ?, ?)').bind(tokenHash, accountId, now + INVITE_TTL).run()
 }
 
 /** Uses the link up: the account it is for, or null when it is unknown, expired or used. */
@@ -176,41 +175,11 @@ export interface HelpedAccount {
   id: string
   handle: string | null
   note: string | null
-  name?: string | null
-  phone?: string | null
-  /** The last time the account was used (milliseconds). */
-  seen?: number | null
-  /** There is a link that is still valid, and it can be shown again. */
-  open?: boolean
-  /** The helper has hidden it from the list. */
-  hidden?: boolean
 }
 
-/** The accounts the helpers made, the newest first. */
-export async function helpedAccounts(db: D1Database, now: number): Promise<HelpedAccount[]> {
-  const rows = await db
-    .prepare(
-      `SELECT a.id, a.handle, a.note, p.name AS name, p.phone AS phone, a.last_seen_at AS seen,
-             EXISTS (SELECT 1 FROM invites i WHERE i.account_id = a.id AND i.used_at IS NULL AND i.expires_at > ? AND i.nonce IS NOT NULL) AS open, a.hidden_at IS NOT NULL AS hidden
-             FROM accounts a LEFT JOIN profiles p ON p.account_id = a.id WHERE a.created_by IS NOT NULL ORDER BY a.created_at DESC, a.id DESC`,
-    )
-    .bind(now)
-    .all<{ id: string; handle: string | null; note: string | null; name: string | null; phone: string | null; seen: number | null; open: number; hidden: number }>()
-  return rows.results.map((row) => ({ ...row, open: !!row.open, hidden: !!row.hidden }))
-}
-
-/** Hides a helped account from the list of the helpers, or shows it again. Nothing else changes. */
-export async function setHidden(db: D1Database, accountId: string, hidden: boolean, now: number): Promise<void> {
-  await db.prepare('UPDATE accounts SET hidden_at = ? WHERE id = ? AND created_by IS NOT NULL').bind(hidden ? now : null, accountId).run()
-}
-
-/** The number of the link of an account that is still valid, if it can be made again. */
-export async function openInviteNonce(db: D1Database, accountId: string, now: number): Promise<string | null> {
-  const row = await db
-    .prepare('SELECT nonce FROM invites WHERE account_id = ? AND used_at IS NULL AND expires_at > ? AND nonce IS NOT NULL')
-    .bind(accountId, now)
-    .first<{ nonce: string }>()
-  return row?.nonce ?? null
+/** The account a helper made for a person of this name (case does not matter): one account per person. */
+export async function helpedAccountByName(db: D1Database, name: string): Promise<Account | null> {
+  return db.prepare(`${SELECT} WHERE a.created_by IS NOT NULL AND lower(p.name) = lower(?) ORDER BY a.created_at, a.id LIMIT 1`).bind(name).first<Account>()
 }
 
 export async function helpedAccount(db: D1Database, id: string): Promise<Account | null> {

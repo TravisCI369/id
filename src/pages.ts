@@ -6,29 +6,15 @@ import type { HelpedAccount } from './store.js'
 import { escapeHtml as h } from './util.js'
 
 const LOCAL = `
-body { background: var(--ground); }
-main.narrow { max-width: 26rem; margin: var(--edge) auto 4rem; padding: 1.6rem 1.6rem 2rem; border-radius: var(--radius-panel); background: var(--surface); }
-main.narrow .site-name { display: block; margin: 0 0 1.4rem; }
-main.narrow .site-name + .back { margin-top: -1.4rem; }
-main.narrow .back + h1 { margin-top: 0.2rem; }
-main.narrow form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.6rem; margin: 0; }
-main.narrow p { margin: 0 0 1rem; overflow-wrap: anywhere; }
+main.card { max-width: 26rem; margin: var(--edge) auto 4rem; padding: var(--space-5); border-radius: var(--radius-3xl); background: var(--surface); }
+main.card form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); margin: 0; }
+main.card p { margin: 0 0 var(--space-4); overflow-wrap: anywhere; }
 #way-qr:checked ~ #panel-qr, #way-wa:checked ~ #panel-wa, #way-link:checked ~ #panel-link { visibility: visible; }
-.way > .meta { margin-top: 1rem; }
-.qr { margin: 0; background: #fff; }
-@media (prefers-color-scheme: dark) { .qr { padding: 1rem; border-radius: var(--radius); } }
-.qr svg { display: block; width: 100%; height: auto; }
-ul.people { display: grid; gap: 0.7rem; margin: 1.6rem 0 0; padding: 0; list-style: none; }
-ul.people li { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; }
-ul.people span, ul.people a { min-width: 0; overflow-wrap: anywhere; }
-ul.people a { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--text) 30%, transparent); text-underline-offset: 0.2em; }
-@media (hover: hover) { ul.people a:hover { text-decoration-color: currentColor; } }
-ul.people form { display: block; flex: none; }
-ul.people .acts { display: flex; gap: 0.4rem; flex: none; }
-ul.people li.gone { color: var(--muted); }
-ul.people .who { display: grid; min-width: 0; gap: 0.1rem; }
+.way > .meta { margin: var(--space-4) 0 0; text-align: center; }
+.qr { margin: 0; padding: var(--space-4); border-radius: var(--radius-3xl); background: var(--background); }
+.qr svg { display: block; width: 100%; height: auto; padding: var(--space-4); border-radius: var(--radius-picture); background: #fff; }
 form.profile .meta { margin: 0; }
-ul.people .pill { min-height: 0; padding: 0.2rem 0.75rem; font-size: 0.82rem; white-space: nowrap; }
+.dev { overflow-wrap: anywhere; }
 `
 
 /**
@@ -48,8 +34,7 @@ export function page(title: string, body: string, status = 200, script?: string)
 <style>${STYLE}${LOCAL}</style>
 </head>
 <body>
-<main class="narrow">
-<span class="site-name">Schnackenburg</span>
+<main class="card">
 ${body}
 </main>${script ? `\n<script nonce="${nonce}">${script}</script>` : ''}
 </body>
@@ -67,6 +52,12 @@ ${body}
   })
 }
 
+/** The structure of every page (DESIGN.md, page header): the top group (site name, the back link below it), the title with its meta line, then the content. */
+const view = (o: { back?: [href: string, text: string]; title: string; meta?: string; body: string }): string =>
+  `<header class="page-head"><span class="site-name">Schnackenburg</span>${o.back ? `<a class="back" href="${o.back[0]}">${o.back[1]}</a>` : ''}</header>
+<div class="page-title"><h1>${h(o.title)}</h1>${o.meta ? `<p class="meta">${h(o.meta)}</p>` : ''}</div>
+<div class="page-body">${o.body}</div>`
+
 /** A day as the helpers read it: 17.12. */
 const day = (ms: number): string => new Intl.DateTimeFormat('de-DE', { day: 'numeric', month: 'numeric', timeZone: 'Europe/Berlin' }).format(ms)
 
@@ -76,11 +67,10 @@ const error = (text?: string): string => (text ? `<p class="status error">${h(te
 export const loginPage = (returnTo: string | null, message?: string, email = ''): Response =>
   page(
     'Anmelden',
-    `<h1>Anmelden</h1>
-${error(message)}<form method="post" action="/login">
+    view({ title: 'Anmelden', body: `${error(message)}<form method="post" action="/login">
 <input class="field" type="email" name="email" value="${h(email)}" placeholder="E-Mail-Adresse" autocomplete="email" autofocus required>
-${hidden('return', returnTo)}<button class="button block" type="submit">Anmelden</button>
-</form>`,
+${hidden('return', returnTo)}<button class="button button--xl button--block" type="submit">Anmelden</button>
+</form>` }),
     message ? 400 : 200,
   )
 
@@ -91,11 +81,11 @@ ${hidden('return', returnTo)}<button class="button block" type="submit">Anmelden
 export const sentPage = (email: string | null, ticket: string, returnTo: string | null, dev?: { link: string; code: string }, message?: string): Response =>
   page(
     'Link gesendet',
-    `<h1>Link gesendet</h1>${email ? `<p>${h(email)}</p>` : ''}${dev ? `<p><a href="${h(dev.link)}">${h(dev.link)}</a></p><p>${h(dev.code)}</p>` : ''}
+    view({ title: 'Link gesendet', body: `${email ? `<p>${h(email)}</p>` : ''}${dev ? `<p class="dev"><a href="${h(dev.link)}">${h(dev.link)}</a></p><p>${h(dev.code)}</p>` : ''}
 ${error(message)}<form method="post" action="/code">
 <div class="digits">${Array.from({ length: 6 }, (_, i) => `<input type="text" name="d" inputmode="numeric" pattern="[0-9]" maxlength="6" autocomplete="${i === 0 ? 'one-time-code' : 'off'}" aria-label="Ziffer ${i + 1}"${i === 0 ? ' autofocus' : ''} required>`).join('')}</div>
-${hidden('ticket', ticket)}${hidden('return', returnTo)}<button class="button block" type="submit">Anmelden</button>
-</form>`,
+${hidden('ticket', ticket)}${hidden('return', returnTo)}<button class="button button--xl button--block" type="submit">Anmelden</button>
+</form>` }),
     message ? 400 : 200,
     DIGITS_SCRIPT,
   )
@@ -132,11 +122,11 @@ boxes.forEach((box, i) => {
 `
 
 export const notAllowedPage = (email: string): Response =>
-  page('Nicht zugelassen', `<a class="back" href="/">← Zurück</a><h1>Nicht zugelassen</h1><p>${h(email)}</p>`, 403)
+  page('Nicht zugelassen', view({ back: ['/', '← Zurück'], title: 'Nicht zugelassen', body: `<p>${h(email)}</p>` }), 403)
 
-export const tooManyPage = (): Response => page('Zu viele Anfragen', '<a class="back" href="/">← Zurück</a><h1>Zu viele Anfragen</h1>', 429)
+export const tooManyPage = (): Response => page('Zu viele Anfragen', view({ back: ['/', '← Zurück'], title: 'Zu viele Anfragen', body: '' }), 429)
 
-export const mailFailedPage = (): Response => page('Mail nicht gesendet', '<a class="back" href="/">← Zurück</a><h1>Mail nicht gesendet</h1>', 502)
+export const mailFailedPage = (): Response => page('Mail nicht gesendet', view({ back: ['/', '← Zurück'], title: 'Mail nicht gesendet', body: '' }), 502)
 
 /**
  * The link of the mail only shows this page; the POST signs in. A mail program that looks at the link in advance must not use it up,
@@ -146,30 +136,32 @@ export const mailFailedPage = (): Response => page('Mail nicht gesendet', '<a cl
  */
 export const confirmPage = (token: string, returnTo: string | null, action = '/verify', name?: string): Response => {
   const form = (title: string): string =>
-    `<h1>${h(title)}</h1><form method="post" action="${action}">${hidden('token', token)}${hidden('return', returnTo)}<button class="button block" type="submit">Ok, anmelden</button></form>`
+    view({ title, body: `<form method="post" action="${action}">${hidden('token', token)}${hidden('return', returnTo)}<button class="button button--xl button--block" type="submit">Ok, anmelden</button></form>` })
   // The link of a helper shows the name and waits for the click; the link of a mail goes on by itself.
   return name === undefined
     ? page('Anmelden', form('Anmelden'), 200, "history.replaceState(null, '', '/'); document.forms[0].submit()")
     : page('Anmelden', form(name))
 }
 
-export const invalidLinkPage = (): Response => page('Link ungültig', '<a class="back" href="/">← Neuen Link anfordern</a><h1>Link ungültig</h1>', 400)
+export const invalidLinkPage = (): Response => page('Link ungültig', view({ back: ['/', '← Neuen Link anfordern'], title: 'Link ungültig', body: '' }), 400)
 
 export const signedInPage = (who: string, helper = false): Response =>
   page(
     'Angemeldet',
-    `<h1>Angemeldet</h1><p>${h(who)}</p><form method="post" action="/logout"><a class="pill" href="/profile">Profil</a>${helper ? '<a class="pill" href="/helfen">Anmelden helfen</a>' : ''}<button class="pill" type="submit">Abmelden</button></form>`,
+    view({
+      title: 'Angemeldet',
+      body: `<p>${h(who)}</p><form method="post" action="/logout"><a class="button button--outline button--block" href="/profile">Profil</a>${helper ? '<a class="button button--outline button--block" href="/helfen">Anmelden helfen</a>' : ''}<button class="button button--outline button--block" type="submit">Abmelden</button></form>`,
+    }),
   )
 
 /** The name of the person, asked once after the first sign-in (and of an older account that has a handle but no name). */
 export const namePage = (returnTo: string | null, message?: string, value = ''): Response =>
   page(
     'Name',
-    `<h1>Name</h1>
-${error(message)}<form method="post" action="/handle">
+    view({ title: 'Name', body: `${error(message)}<form method="post" action="/handle">
 <input class="field" type="text" name="name" value="${h(value)}" placeholder="Vor- und Nachname" maxlength="80" autocomplete="name" autofocus required>
-${hidden('return', returnTo)}<button class="button block" type="submit">Weiter</button>
-</form>`,
+${hidden('return', returnTo)}<button class="button button--xl button--block" type="submit">Weiter</button>
+</form>` }),
     message ? 400 : 200,
   )
 
@@ -177,42 +169,28 @@ ${hidden('return', returnTo)}<button class="button block" type="submit">Weiter</
 export const profilePage = (name: string, phone: string, message?: string): Response =>
   page(
     'Profil',
-    `<a class="back" href="/">← Zurück</a>
-<h1>Profil</h1>
-${error(message)}<form class="profile" method="post" action="/profile">
+    view({ back: ['/', '← Zurück'], title: 'Profil', body: `${error(message)}<form class="profile" method="post" action="/profile">
 <input class="field" type="text" name="name" value="${h(name)}" placeholder="Name" aria-label="Name" maxlength="80" autocomplete="name" required>
 <input class="field" type="tel" name="phone" value="${h(phone)}" placeholder="Telefon" aria-label="Telefon" maxlength="30" autocomplete="tel">
-<button class="button block" type="submit">Speichern</button>
-</form>`,
+<button class="button button--xl button--block" type="submit">Speichern</button>
+</form>` }),
     message ? 400 : 200,
   )
 
-/** The helpers' page: make an account for somebody without a mail address, and a new link for one that exists. */
-export const helpPage = (accounts: HelpedAccount[], message?: string, name = '', showAll = false): Response => {
-  const row = (a: HelpedAccount): string => {
-    const label = h(a.name ?? a.note ?? a.handle ?? '')
-    const meta = [a.phone, a.seen ? `zuletzt ${day(a.seen)}` : null].filter((t): t is string => !!t).map((t) => h(t)).join(' · ')
-    const id = `<input type="hidden" name="account" value="${h(a.id)}">`
-    const act = (path: string, text: string, aria = ''): string => `<form method="post" action="/helfen/${path}">${id}<button class="pill" type="submit"${aria ? ` aria-label="${aria}"` : ''}>${text}</button></form>`
-    const acts = act('link', 'Neuer Link') + (a.hidden ? act('einblenden', 'Einblenden') : act('ausblenden', '×', 'Ausblenden'))
-    const who = `<div class="who">${a.open ? `<a href="/helfen/einladung?account=${h(a.id)}">${label}</a>` : `<span>${label}</span>`}${meta ? `<span class="meta">${meta}</span>` : ''}</div>`
-    return `<li${a.hidden ? ' class="gone"' : ''}>${who}<div class="acts">${acts}</div></li>`
-  }
-  const shown = showAll ? accounts : accounts.filter((a) => !a.hidden)
-  const toggle = accounts.some((a) => a.hidden) ? `<p><a class="back" href="${showAll ? '/helfen' : '/helfen?alle'}">${showAll ? 'Ausgeblendete verbergen' : 'Alle anzeigen'}</a></p>` : ''
-  return page(
+/** The helpers' page: the name of a person without a mail address, and a link for signing in. */
+export const helpPage = (message?: string, name = ''): Response =>
+  page(
     'Anmelden helfen',
-    `<a class="back" href="/">← Zurück</a>
-<h1>Anmelden helfen</h1>
-${error(message)}<form method="post" action="/helfen/neu">
-<input class="field" type="text" name="name" value="${h(name)}" placeholder="Name" maxlength="80" autofocus required>
-<button class="button block" type="submit">Anlegen</button>
-</form>
-${shown.length ? `<ul class="people">${shown.map(row).join('')}</ul>` : ''}
-${toggle}`,
+    view({
+      back: ['/', '← Zurück'],
+      title: 'Anmelden helfen',
+      body: `${error(message)}<form method="post" action="/helfen/neu">
+<label><span class="label">Name</span><input class="field" type="text" name="name" value="${h(name)}" placeholder="Wem möchtest du helfen?" maxlength="80" autofocus required></label>
+<button class="button button--xl button--block" type="submit">Weiter</button>
+</form>`,
+    }),
     message ? 400 : 200,
   )
-}
 
 const COPY_SCRIPT = `
 const copy = document.getElementById('copy')
@@ -231,16 +209,17 @@ copy.addEventListener('click', async () => {
 export const invitePage = (name: string, link: string, svg: string): Response =>
   page(
     'Anmeldelink',
-    `<a class="back" href="/helfen">← Anmelden helfen</a>
-<h1>${h(name)}</h1>
-<div class="tabs">
-<input type="radio" name="way" id="way-qr" checked><label class="pill" for="way-qr">QR-Code</label>
-<input type="radio" name="way" id="way-wa"><label class="pill" for="way-wa">WhatsApp</label>
-<input type="radio" name="way" id="way-link" hidden><label class="pill" for="way-link" hidden>Link</label>
+    view({
+      back: ['/helfen', '← Anmelden helfen'],
+      title: name,
+      body: `<div class="tabs">
+<input type="radio" name="way" id="way-qr" checked><input type="radio" name="way" id="way-wa"><input type="radio" name="way" id="way-link" hidden>
+<div class="tablist"><label for="way-qr">QR-Code</label><label for="way-wa">WhatsApp</label><label for="way-link" hidden>Link</label></div>
 <div class="way" id="panel-qr"><div class="qr">${svg}</div><p class="meta">7 Tage gültig</p></div>
-<div class="way" id="panel-wa"><a class="button block" href="https://wa.me/?text=${encodeURIComponent(link)}">Per WhatsApp senden</a><p class="meta">7 Tage gültig</p></div>
-<div class="way" id="panel-link"><button class="button block" id="copy" type="button" data-link="${h(link)}">Link kopieren</button><p class="meta">7 Tage gültig</p></div>
+<div class="way" id="panel-wa"><a class="button button--xl button--block" href="https://wa.me/?text=${encodeURIComponent(link)}">Per WhatsApp senden</a><p class="meta">7 Tage gültig</p></div>
+<div class="way" id="panel-link"><button class="button button--xl button--block" id="copy" type="button" data-link="${h(link)}">Link kopieren</button><p class="meta">7 Tage gültig</p></div>
 </div>`,
+    }),
     200,
     COPY_SCRIPT,
   )
