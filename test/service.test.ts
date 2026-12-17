@@ -140,10 +140,14 @@ describe('using the link', () => {
 
   it('signs in once: two cookies, a token the sites can check, back to where the person came from', async () => {
     const env = makeEnv()
+    const unnamed = await signIn(env, { now: () => NOW }, 'a@example.de', { return: 'https://fotos.schnackenburg.de/mein/' }, { unnamed: true })
+    expect(unnamed.status).toBe(303)
+    // Nobody without a name goes on before choosing one, and has no token until then; the place to return to is kept.
+    expect(unnamed.headers.get('location')).toBe(`${ISSUER}/handle?return=${encodeURIComponent('https://fotos.schnackenburg.de/mein/')}`)
+    expect(Object.keys(cookiesOf(unnamed))).toEqual(['id_session'])
     const response = await signIn(env, { now: () => NOW }, 'a@example.de', { return: 'https://fotos.schnackenburg.de/mein/' })
     expect(response.status).toBe(303)
-    // Nobody without a name goes on before choosing one; the place to return to is kept.
-    expect(response.headers.get('location')).toBe(`${ISSUER}/handle?return=${encodeURIComponent('https://fotos.schnackenburg.de/mein/')}`)
+    expect(response.headers.get('location')).toBe('https://fotos.schnackenburg.de/mein/')
     const lines = response.headers.getSetCookie()
     const session = lines.find((l) => l.startsWith('id_session='))!
     const token = lines.find((l) => l.startsWith('id_token='))!
@@ -159,7 +163,7 @@ describe('using the link', () => {
 
   it('does not put the address into the token', async () => {
     const response = await signIn(makeEnv(), {}, 'anna@example.de')
-    expect(Buffer.from(cookiesOf(response).id_token.split('.')[1], 'base64url').toString()).not.toContain('anna')
+    expect(Buffer.from(cookiesOf(response).id_token.split('.')[1], 'base64url').toString()).not.toContain('example.de')
   })
 
   it('goes back to the service itself without a place to return to, or with one that is not allowed', async () => {
@@ -262,7 +266,7 @@ describe('the session', () => {
     const env = makeEnv()
     const jar = cookiesOf(await signIn(env, {}, 'anna@example.de'))
     const page = await (await handle(get('/', { cookie: cookieHeader({ id_session: jar.id_session }) }), env)).text()
-    expect(page).toContain('anna@example.de')
+    expect(page).toContain('Anna Test')
     expect(page).toContain('Abmelden')
   })
 
@@ -337,6 +341,9 @@ describe('the rest', () => {
   })
 })
 
+/** A sign-in that stays without a name, for the tests of the step that asks for it. */
+const unnamed = (env: ReturnType<typeof makeEnv>, deps: { now?: () => number }, email = 'anna@example.de') => signIn(env, deps, email, {}, { unnamed: true })
+
 describe('giving a name', () => {
   const as = (jar: Record<string, string>) => ({ cookie: cookieHeader({ id_session: jar.id_session }) })
   const choose = (env: ReturnType<typeof makeEnv>, jar: Record<string, string>, fields: Record<string, string>, now = Date.now()) =>
@@ -345,7 +352,7 @@ describe('giving a name', () => {
 
   it('is asked of somebody without one, who goes on to where they came from, with a token that carries it', async () => {
     const env = makeEnv()
-    const jar = cookiesOf(await signIn(env, { now: () => NOW }, 'a@example.de'))
+    const jar = cookiesOf(await unnamed(env, { now: () => NOW }, 'a@example.de'))
     const page = await handle(get('/handle?return=https://fotos.schnackenburg.de/', { cookie: cookieHeader({ id_session: jar.id_session }) }), env)
     expect(await page.text()).toContain('name="name"')
     const response = await choose(env, jar, { name: ' Anna   Müller ', return: 'https://fotos.schnackenburg.de/' }, NOW)
@@ -356,12 +363,12 @@ describe('giving a name', () => {
     // the address of the person's page is made of the name
     expect(claims?.handle).toBe('anna-mueller')
     // And a later sign-in goes straight on.
-    expect((await signIn(env, {}, 'a@example.de')).headers.get('location')).toBe(`${ISSUER}/`)
+    expect((await unnamed(env, {}, 'a@example.de')).headers.get('location')).toBe(`${ISSUER}/`)
   })
 
   it('is not asked twice, and a name that is set stays', async () => {
     const env = makeEnv()
-    const jar = cookiesOf(await signIn(env, { now: () => NOW }, 'a@example.de'))
+    const jar = cookiesOf(await unnamed(env, { now: () => NOW }, 'a@example.de'))
     await choose(env, jar, { name: 'Anna Müller' }, NOW)
     const again = await claimsOf(await choose(env, jar, { name: 'Other Person' }, NOW), NOW)
     expect(again?.name).toBe('Anna Müller')
@@ -371,39 +378,62 @@ describe('giving a name', () => {
 
   it('numbers the address when somebody has the same name, and refuses what is no name', async () => {
     const env = makeEnv()
-    const first = cookiesOf(await signIn(env, {}, 'a@example.de'))
-    const second = cookiesOf(await signIn(env, {}, 'b@example.de'))
+    const first = cookiesOf(await unnamed(env, {}, 'a@example.de'))
+    const second = cookiesOf(await unnamed(env, {}, 'b@example.de'))
     expect((await choose(env, first, { name: 'Anna Müller' })).status).toBe(303)
     expect((await claimsOf(await choose(env, second, { name: 'anna müller' })))?.handle).toBe('anna-mueller-2')
-    const third = cookiesOf(await signIn(env, {}, 'c@example.de'))
+    const third = cookiesOf(await unnamed(env, {}, 'c@example.de'))
     for (const name of ['', 'A', '!!!', '123']) expect((await choose(env, third, { name })).status).toBe(400)
     expect((await choose(env, third, { name: 'Bert Schulz' })).status).toBe(303)
+  })
+
+  it('does not count as signed in without a name: no answer of /session, the start page asks for the name', async () => {
+    const env = makeEnv()
+    const jar = cookiesOf(await unnamed(env, { now: () => NOW }, 'a@example.de'))
+    const session = await handle(get('/session', { ...as(jar), origin: 'https://fotos.schnackenburg.de' }), env, { now: () => NOW })
+    expect(session.status).toBe(401)
+    expect(session.headers.getSetCookie().join()).not.toContain('id_token=a')
+    const start = await handle(get('/?return=https://fotos.schnackenburg.de/', as(jar)), env, { now: () => NOW })
+    expect(start.status).toBe(303)
+    expect(start.headers.get('location')).toBe(`${ISSUER}/handle?return=${encodeURIComponent('https://fotos.schnackenburg.de/')}`)
+    await choose(env, jar, { name: 'Anna Müller' }, NOW)
+    expect((await handle(get('/session', { ...as(jar), origin: 'https://fotos.schnackenburg.de' }), env, { now: () => NOW })).status).toBe(200)
+  })
+
+  it('makes the address of an account that has a name but none', async () => {
+    const env = makeEnv()
+    await env.DB.prepare('INSERT INTO accounts (id, email, created_at) VALUES (?, ?, ?)').bind('01aaaaaaaaaaaaaaaaaaaaaaaa', 'a@example.de', 0).run()
+    await env.DB.prepare('INSERT INTO profiles (account_id, name, updated_at) VALUES (?, ?, ?)').bind('01aaaaaaaaaaaaaaaaaaaaaaaa', 'Anna Müller', 0).run()
+    const response = await unnamed(env, { now: () => NOW }, 'a@example.de')
+    expect(response.headers.get('location')).toBe(`${ISSUER}/handle`)
+    expect(Object.keys(cookiesOf(response))).toEqual(['id_session'])
+    const claims = await claimsOf(await choose(env, cookiesOf(response), { name: 'Anna Müller' }, NOW), NOW)
+    expect(claims?.handle).toBe('anna-mueller')
   })
 
   it('needs a session, and a form from this service', async () => {
     const env = makeEnv()
     expect((await handle(post('/handle', { name: 'Anna Müller' }), env)).status).toBe(303)
-    const jar = cookiesOf(await signIn(env, {}))
+    const jar = cookiesOf(await unnamed(env, {}))
     const foreign = await handle(post('/handle', { name: 'Anna Müller' }, { origin: 'https://evil.example', ...as(jar) }), env)
     expect(foreign.status).toBe(403)
   })
 
   it('shows up in the answer of /session', async () => {
     const env = makeEnv()
-    const jar = cookiesOf(await signIn(env, {}))
+    const jar = cookiesOf(await unnamed(env, {}))
     await choose(env, jar, { name: 'Anna Müller' })
     const answer = (await (await handle(get('/session', as(jar)), env)).json()) as { handle: string; name: string }
     expect(answer.handle).toBe('anna-mueller')
     expect(answer.name).toBe('Anna Müller')
   })
 
-  it('keeps an old address and only adds the name to an account that has one without', async () => {
+  it('makes the address of the name also for an account that had another one, and one for a name without one', async () => {
     const env = makeEnv()
-    await env.DB.prepare('INSERT INTO accounts (id, email, handle, created_at) VALUES (?, ?, ?, ?)').bind('01aaaaaaaaaaaaaaaaaaaaaaaa', 'a@example.de', 'sven-fuchs', 0).run()
-    const response = await signIn(env, {}, 'a@example.de')
+    await env.DB.prepare('INSERT INTO accounts (id, email, handle, created_at) VALUES (?, ?, ?, ?)').bind('01aaaaaaaaaaaaaaaaaaaaaaaa', 'a@example.de', 'sven', 0).run()
+    const response = await unnamed(env, {}, 'a@example.de')
     expect(response.headers.get('location')).toBe(`${ISSUER}/handle`)
-    const jar = cookiesOf(response)
-    const claims = await claimsOf(await choose(env, jar, { name: 'Sven Fuchs' }))
+    const claims = await claimsOf(await choose(env, cookiesOf(response), { name: 'Sven Fuchs' }))
     expect(claims?.handle).toBe('sven-fuchs')
     expect(claims?.name).toBe('Sven Fuchs')
   })
@@ -411,7 +441,7 @@ describe('giving a name', () => {
 
 describe('the profile', () => {
   const named = async (env: ReturnType<typeof makeEnv>, now = NOW) => {
-    const jar = cookiesOf(await signIn(env, { now: () => now }, 'a@example.de'))
+    const jar = cookiesOf(await unnamed(env, { now: () => now }, 'a@example.de'))
     await handle(post('/handle', { name: 'Anna Müller' }, { cookie: cookieHeader({ id_session: jar.id_session }) }), env, { now: () => now })
     return { cookie: cookieHeader({ id_session: jar.id_session }) }
   }
@@ -486,7 +516,8 @@ describe('the code in the mail', () => {
     const response = await enter(env, { ticket, code: `${code.slice(0, 3)} ${code.slice(3)}`, return: 'https://fotos.schnackenburg.de/mein/' })
     expect(response.status).toBe(303)
     expect(response.headers.get('location')).toContain('/handle?return=')
-    expect(Object.keys(cookiesOf(response)).sort()).toEqual(['id_session', 'id_token'])
+    // no token before the name is chosen
+    expect(Object.keys(cookiesOf(response)).sort()).toEqual(['id_session'])
   })
 
   it('is typed into six boxes, which the server puts together', async () => {
@@ -723,7 +754,7 @@ describe('accounts for people without a mail address', () => {
     expect((await handle(post('/einladung', { token }), e, { now: () => NOW + 8 * 86_400_000 })).status).toBe(400)
     const anna = await as(e, 'anna@example.de')
     const own = (await (await handle(get('/', anna), e)).text())
-    expect(own).toContain('anna@example.de')
+    expect(own).toContain('Anna Test')
     const accountId = (await (await handle(get('/helfen', helper), e)).text()).match(/name="account" value="([^"]+)"/)![1]
     expect((await handle(post('/helfen/link', { account: 'nope' }, helper), e)).status).toBe(400)
     expect(accountId).toBeTruthy()

@@ -138,11 +138,11 @@ export async function touchSeen(db: D1Database, accountId: string, now: number):
   await db.prepare('UPDATE accounts SET last_seen_at = ? WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < ?)').bind(now, accountId, now - HOUR).run()
 }
 
-/** Gives an account its handle, once. `taken` if somebody else has it, `set` if the account has one already. */
-export async function setHandle(db: D1Database, accountId: string, handle: string): Promise<'ok' | 'taken' | 'set'> {
+/** Gives an account its handle (the one it has is replaced: the handle is always made of the name). `taken` if somebody else has it. */
+export async function setHandle(db: D1Database, accountId: string, handle: string): Promise<'ok' | 'taken'> {
   try {
-    const result = await db.prepare('UPDATE accounts SET handle = ? WHERE id = ? AND handle IS NULL').bind(handle, accountId).run()
-    return result.meta.changes > 0 ? 'ok' : 'set'
+    const result = await db.prepare('UPDATE accounts SET handle = ? WHERE id = ?').bind(handle, accountId).run()
+    return result.meta.changes > 0 ? 'ok' : 'taken'
   } catch (error) {
     if (/unique/i.test(String((error as Error).message))) return 'taken'
     throw error

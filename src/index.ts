@@ -131,6 +131,10 @@ const sameMachine = (value: string | undefined): string | undefined => {
     return false
   }
 
+  /** Somebody is signed in only with a name and a handle; until then there is a session, but no token and no answer of /session. */
+  const complete = (account: Account): boolean => !!account.name && !!account.handle
+  const toName = (returnTo: string | null): string => `${issuer}/handle${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ''}`
+
   /** What was typed as a name: single spaces, at most 80 characters; it must have letters in it. */
   const cleanName = (value: unknown): string => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)
   const validName = (name: string): boolean => name.length >= 2 && /\p{L}/u.test(name)
@@ -141,10 +145,10 @@ const sameMachine = (value: string | undefined): string | undefined => {
     await createSession(env.DB, await sha256(secret), account.id, now, ttl)
     await touchSeen(env.DB, account.id, now)
     // Somebody without a name gives one first, then goes on to where they came from.
-    const next = account.name ? (returnTo ?? `${issuer}/`) : `${issuer}/handle${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ''}`
-    const headers = new Headers({ location: next, 'cache-control': 'no-store' })
+    const named = complete(account)
+    const headers = new Headers({ location: named ? (returnTo ?? `${issuer}/`) : toName(returnTo), 'cache-control': 'no-store' })
     headers.append('set-cookie', sessionCookie(secret, ttl / 1000))
-    headers.append('set-cookie', tokenCookie(await issueToken(account, await loadKeys(env.JWT_PRIVATE_KEY)), TOKEN_TTL))
+    if (named) headers.append('set-cookie', tokenCookie(await issueToken(account, await loadKeys(env.JWT_PRIVATE_KEY)), TOKEN_TTL))
     return new Response(null, { status: 303, headers })
   }
 
@@ -184,6 +188,7 @@ const sameMachine = (value: string | undefined): string | undefined => {
 
     if (request.method === 'GET' && url.pathname === '/') {
       const account = await sessionOf()
+      if (account && !complete(account)) return Response.redirect(toName(safeReturn(url.searchParams.get('return'), patterns)), 303)
       if (account) return signedInPage(account.name ?? account.email ?? account.note ?? account.handle ?? '', isHelper(account))
       return loginPage(safeReturn(url.searchParams.get('return'), patterns))
     }
@@ -327,17 +332,17 @@ const sameMachine = (value: string | undefined): string | undefined => {
       if (!account) return Response.redirect(`${issuer}/`, 303)
       if (request.method === 'GET') {
         const returnTo = safeReturn(url.searchParams.get('return'), patterns)
-        return account.name ? Response.redirect(returnTo ?? `${issuer}/`, 303) : namePage(returnTo)
+        return complete(account) ? Response.redirect(returnTo ?? `${issuer}/`, 303) : namePage(returnTo, undefined, account.name ?? '')
       }
       if (!fromHere) return new Response('Forbidden', { status: 403 })
       const form = await request.formData()
       const returnTo = safeReturn(form.get('return'), patterns)
       let named = account
-      // A name that is set stays; it is changed in the profile.
-      if (!account.name) {
+      // Name and handle are made once; a name that is set is changed in the profile.
+      if (!complete(account)) {
         const typed = String(form.get('name') ?? '')
         const name = cleanName(typed)
-        if (!validName(name) || (!account.handle && !(await giveHandle(account.id, name)))) return namePage(returnTo, 'Ungültiger Name', typed)
+        if (!validName(name) || !(await giveHandle(account.id, name))) return namePage(returnTo, 'Ungültiger Name', typed)
         await saveProfile(env.DB, account.id, { name }, now)
         named = (await accountById(env.DB, account.id)) ?? account
       }
@@ -350,7 +355,7 @@ const sameMachine = (value: string | undefined): string | undefined => {
     if (url.pathname === '/profile' && (request.method === 'GET' || request.method === 'POST')) {
       const account = await sessionOf()
       if (!account) return Response.redirect(`${issuer}/`, 303)
-      if (!account.name) return Response.redirect(`${issuer}/handle`, 303)
+      if (!complete(account)) return Response.redirect(`${issuer}/handle`, 303)
       if (request.method === 'GET') {
         const profile = await profileOf(env.DB, account.id)
         return profilePage(profile.name ?? '', profile.phone ?? '')
@@ -374,7 +379,7 @@ const sameMachine = (value: string | undefined): string | undefined => {
 
       if (!fromAllowed) return new Response('Forbidden', { status: 403 })
       const account = await sessionOf()
-      if (!account) {
+      if (!account || !complete(account)) {
         const headers = new Headers({ ...cors(), 'content-type': 'application/json', 'cache-control': 'no-store' })
         headers.append('set-cookie', tokenCookie('', 0))
         return new Response('{}', { status: 401, headers })

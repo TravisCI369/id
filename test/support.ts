@@ -74,9 +74,20 @@ export function tokenOf(mail: Mail): string {
 /** The code in a mail. */
 export const codeOf = (mail: Mail): string => mail.text.match(/Code eingeben: (\d{6})/)![1]
 
-/** Asks for a link and uses it: the response of the sign-in, with the cookies. */
-export async function signIn(env: Env, deps: Deps, email = 'anna@example.de', fields: Record<string, string> = {}): Promise<Response> {
+/**
+ * Asks for a link and uses it: the response of the sign-in, with the cookies. A new account is asked for a name; unless `unnamed` is set, the name is
+ * given at once (the local part of the address, with "Test"), and the response then has both cookies and the place to go on to after the name.
+ */
+export async function signIn(env: Env, deps: Deps, email = 'anna@example.de', fields: Record<string, string> = {}, options: { unnamed?: boolean } = {}): Promise<Response> {
   const mailer = fakeMailer()
   await handle(post('/login', { email, ...fields }), env, { ...deps, mailer })
-  return handle(post('/verify', { token: tokenOf(mailer.sent[0]), ...fields }), env, deps)
+  const verified = await handle(post('/verify', { token: tokenOf(mailer.sent[0]), ...fields }), env, deps)
+  if (options.unnamed || !new URL(verified.headers.get('location') ?? ISSUER).pathname.startsWith('/handle')) return verified
+  const session = cookiesOf(verified).id_session
+  const local = email.split('@')[0].replace(/[^a-z]/gi, '') || 'Anna'
+  const named = await handle(post('/handle', { name: `${local[0].toUpperCase()}${local.slice(1)} Test`, ...(fields.return ? { return: fields.return } : {}) }, { cookie: `id_session=${session}` }), env, deps)
+  const headers = new Headers({ location: named.headers.get('location') ?? `${ISSUER}/` })
+  for (const line of verified.headers.getSetCookie()) headers.append('set-cookie', line)
+  for (const line of named.headers.getSetCookie()) headers.append('set-cookie', line)
+  return new Response(null, { status: 303, headers })
 }
