@@ -54,7 +54,7 @@ ${body}
 
 /** The structure of every page (DESIGN.md, page header): the top group (site name, the back link below it), the title with its meta line, then the content. */
 const view = (o: { back?: [href: string, text: string]; title: string; meta?: string; body: string }): string =>
-  `<header class="page-head"><span class="site-name">Schnackenburg</span>${o.back ? `<a class="back" href="${o.back[0]}">${o.back[1]}</a>` : ''}</header>
+  `<header class="page-head"><span class="site-name">Schnackenburg Login</span>${o.back ? `<a class="back" href="${o.back[0]}">${o.back[1]}</a>` : ''}</header>
 <div class="page-title"><h1>${h(o.title)}</h1>${o.meta ? `<p class="meta">${h(o.meta)}</p>` : ''}</div>
 <div class="page-body">${o.body}</div>`
 
