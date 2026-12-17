@@ -18,9 +18,11 @@ export interface Account {
   handle: string | null
   created_at: number
   note: string | null
+  /** The name of the person (private data of the profile; it goes into the token and onto pages). */
+  name: string | null
 }
 
-const COLUMNS = 'id, email, handle, created_at, note'
+const SELECT = 'SELECT a.id, a.email, a.handle, a.created_at, a.note, p.name AS name FROM accounts a LEFT JOIN profiles p ON p.account_id = a.id'
 
 export const LOGIN_TTL = 15 * 60 * 1000
 const DAY = 24 * 60 * 60 * 1000
@@ -81,11 +83,11 @@ export async function consumeLoginToken(db: D1Database, tokenHash: string, now: 
 }
 
 export async function accountByEmail(db: D1Database, email: string): Promise<Account | null> {
-  return db.prepare(`SELECT ${COLUMNS} FROM accounts WHERE email = ?`).bind(email).first<Account>()
+  return db.prepare(`${SELECT} WHERE a.email = ?`).bind(email).first<Account>()
 }
 
 export async function accountById(db: D1Database, id: string): Promise<Account | null> {
-  return db.prepare(`SELECT ${COLUMNS} FROM accounts WHERE id = ?`).bind(id).first<Account>()
+  return db.prepare(`${SELECT} WHERE a.id = ?`).bind(id).first<Account>()
 }
 
 export async function createAccount(db: D1Database, id: string, email: string | null, now: number, note: string | null = null, createdBy: string | null = null): Promise<void> {
@@ -105,13 +107,35 @@ export async function extendSession(db: D1Database, tokenHash: string, now: numb
 /** The account a session cookie belongs to, if the session exists and has not expired. */
 export async function sessionAccount(db: D1Database, tokenHash: string, now: number): Promise<Account | null> {
   return db
-    .prepare('SELECT a.id, a.email, a.handle, a.created_at, a.note FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?')
+    .prepare(`${SELECT} JOIN sessions s ON s.account_id = a.id WHERE s.token_hash = ? AND s.expires_at > ?`)
     .bind(tokenHash, now)
     .first<Account>()
 }
 
 export async function deleteSession(db: D1Database, tokenHash: string): Promise<void> {
   await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run()
+}
+
+/** The name and the phone number of an account (empty where nothing is known). */
+export async function profileOf(db: D1Database, accountId: string): Promise<{ name: string | null; phone: string | null }> {
+  const row = await db.prepare('SELECT name, phone FROM profiles WHERE account_id = ?').bind(accountId).first<{ name: string | null; phone: string | null }>()
+  return { name: row?.name ?? null, phone: row?.phone ?? null }
+}
+
+/** Saves what the person gave; a field that is not in `fields` stays as it is. */
+export async function saveProfile(db: D1Database, accountId: string, fields: { name?: string; phone?: string | null }, now: number): Promise<void> {
+  const current = await profileOf(db, accountId)
+  const name = fields.name ?? current.name
+  const phone = fields.phone === undefined ? current.phone : fields.phone
+  await db
+    .prepare('INSERT INTO profiles (account_id, name, phone, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (account_id) DO UPDATE SET name = excluded.name, phone = excluded.phone, updated_at = excluded.updated_at')
+    .bind(accountId, name, phone, now)
+    .run()
+}
+
+/** Notes that the account was used, at most once an hour (the statement does nothing when the last time is more recent). */
+export async function touchSeen(db: D1Database, accountId: string, now: number): Promise<void> {
+  await db.prepare('UPDATE accounts SET last_seen_at = ? WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < ?)').bind(now, accountId, now - HOUR).run()
 }
 
 /** Gives an account its handle, once. `taken` if somebody else has it, `set` if the account has one already. */
@@ -152,6 +176,10 @@ export interface HelpedAccount {
   id: string
   handle: string | null
   note: string | null
+  name?: string | null
+  phone?: string | null
+  /** The last time the account was used (milliseconds). */
+  seen?: number | null
   /** There is a link that is still valid, and it can be shown again. */
   open?: boolean
   /** The helper has hidden it from the list. */
@@ -162,11 +190,12 @@ export interface HelpedAccount {
 export async function helpedAccounts(db: D1Database, now: number): Promise<HelpedAccount[]> {
   const rows = await db
     .prepare(
-      `SELECT id, handle, note, EXISTS (SELECT 1 FROM invites i WHERE i.account_id = accounts.id AND i.used_at IS NULL AND i.expires_at > ? AND i.nonce IS NOT NULL) AS open, hidden_at IS NOT NULL AS hidden
-       FROM accounts WHERE created_by IS NOT NULL ORDER BY created_at DESC, id DESC`,
+      `SELECT a.id, a.handle, a.note, p.name AS name, p.phone AS phone, a.last_seen_at AS seen,
+             EXISTS (SELECT 1 FROM invites i WHERE i.account_id = a.id AND i.used_at IS NULL AND i.expires_at > ? AND i.nonce IS NOT NULL) AS open, a.hidden_at IS NOT NULL AS hidden
+             FROM accounts a LEFT JOIN profiles p ON p.account_id = a.id WHERE a.created_by IS NOT NULL ORDER BY a.created_at DESC, a.id DESC`,
     )
     .bind(now)
-    .all<{ id: string; handle: string | null; note: string | null; open: number; hidden: number }>()
+    .all<{ id: string; handle: string | null; note: string | null; name: string | null; phone: string | null; seen: number | null; open: number; hidden: number }>()
   return rows.results.map((row) => ({ ...row, open: !!row.open, hidden: !!row.hidden }))
 }
 
@@ -185,5 +214,5 @@ export async function openInviteNonce(db: D1Database, accountId: string, now: nu
 }
 
 export async function helpedAccount(db: D1Database, id: string): Promise<Account | null> {
-  return db.prepare(`SELECT ${COLUMNS} FROM accounts WHERE id = ? AND created_by IS NOT NULL`).bind(id).first<Account>()
+  return db.prepare(`${SELECT} WHERE a.id = ? AND a.created_by IS NOT NULL`).bind(id).first<Account>()
 }

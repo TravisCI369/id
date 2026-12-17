@@ -165,6 +165,7 @@ describe('using the link', () => {
   it('goes back to the service itself without a place to return to, or with one that is not allowed', async () => {
     const named = makeEnv()
     await named.DB.prepare('INSERT INTO accounts (id, email, handle, created_at) VALUES (?, ?, ?, ?)').bind('01aaaaaaaaaaaaaaaaaaaaaaaa', 'a@example.de', 'anna', 0).run()
+    await named.DB.prepare('INSERT INTO profiles (account_id, name, updated_at) VALUES (?, ?, ?)').bind('01aaaaaaaaaaaaaaaaaaaaaaaa', 'Anna Müller', 0).run()
     expect((await signIn(named, {}, 'a@example.de')).headers.get('location')).toBe(`${ISSUER}/`)
     expect((await signIn(named, {}, 'a@example.de', { return: 'https://fotos.schnackenburg.de/x/' })).headers.get('location')).toBe('https://fotos.schnackenburg.de/x/')
     const env = makeEnv()
@@ -336,19 +337,23 @@ describe('the rest', () => {
   })
 })
 
-describe('choosing a name', () => {
+describe('giving a name', () => {
+  const as = (jar: Record<string, string>) => ({ cookie: cookieHeader({ id_session: jar.id_session }) })
   const choose = (env: ReturnType<typeof makeEnv>, jar: Record<string, string>, fields: Record<string, string>, now = Date.now()) =>
-    handle(post('/handle', fields, { cookie: cookieHeader({ id_session: jar.id_session }) }), env, { now: () => now })
+    handle(post('/handle', fields, as(jar)), env, { now: () => now })
+  const claimsOf = async (response: Response, now = Date.now()) => verify(cookiesOf(response).id_token, jwksOf(await loadKeys(key)), ISSUER, now)
 
   it('is asked of somebody without one, who goes on to where they came from, with a token that carries it', async () => {
     const env = makeEnv()
     const jar = cookiesOf(await signIn(env, { now: () => NOW }, 'a@example.de'))
     const page = await handle(get('/handle?return=https://fotos.schnackenburg.de/', { cookie: cookieHeader({ id_session: jar.id_session }) }), env)
-    expect(await page.text()).toContain('name="handle"')
-    const response = await choose(env, jar, { handle: ' Anna Müller ', return: 'https://fotos.schnackenburg.de/' }, NOW)
+    expect(await page.text()).toContain('name="name"')
+    const response = await choose(env, jar, { name: ' Anna   Müller ', return: 'https://fotos.schnackenburg.de/' }, NOW)
     expect(response.status).toBe(303)
     expect(response.headers.get('location')).toBe('https://fotos.schnackenburg.de/')
-    const claims = await verify(cookiesOf(response).id_token, jwksOf(await loadKeys(key)), ISSUER, NOW)
+    const claims = await claimsOf(response, NOW)
+    expect(claims?.name).toBe('Anna Müller')
+    // the address of the person's page is made of the name
     expect(claims?.handle).toBe('anna-mueller')
     // And a later sign-in goes straight on.
     expect((await signIn(env, {}, 'a@example.de')).headers.get('location')).toBe(`${ISSUER}/`)
@@ -357,40 +362,103 @@ describe('choosing a name', () => {
   it('is not asked twice, and a name that is set stays', async () => {
     const env = makeEnv()
     const jar = cookiesOf(await signIn(env, { now: () => NOW }, 'a@example.de'))
-    await choose(env, jar, { handle: 'anna' }, NOW)
-    const again = await choose(env, jar, { handle: 'other' }, NOW)
-    const claims = await verify(cookiesOf(again).id_token, jwksOf(await loadKeys(key)), ISSUER, NOW)
-    expect(claims?.handle).toBe('anna')
-    const page = await handle(get('/handle', { cookie: cookieHeader({ id_session: jar.id_session }) }), env)
-    expect(page.status).toBe(303)
+    await choose(env, jar, { name: 'Anna Müller' }, NOW)
+    const again = await claimsOf(await choose(env, jar, { name: 'Other Person' }, NOW), NOW)
+    expect(again?.name).toBe('Anna Müller')
+    expect(again?.handle).toBe('anna-mueller')
+    expect((await handle(get('/handle', as(jar)), env)).status).toBe(303)
   })
 
-  it('refuses a name somebody has, a reserved one, and one that is too short', async () => {
+  it('numbers the address when somebody has the same name, and refuses what is no name', async () => {
     const env = makeEnv()
     const first = cookiesOf(await signIn(env, {}, 'a@example.de'))
     const second = cookiesOf(await signIn(env, {}, 'b@example.de'))
-    expect((await choose(env, first, { handle: 'anna' })).status).toBe(303)
-    expect((await choose(env, second, { handle: 'Anna' })).status).toBe(400)
-    expect((await choose(env, second, { handle: 'admin' })).status).toBe(400)
-    expect((await choose(env, second, { handle: 'ab' })).status).toBe(400)
-    expect((await choose(env, second, { handle: '!!!' })).status).toBe(400)
-    expect((await choose(env, second, { handle: 'bert' })).status).toBe(303)
+    expect((await choose(env, first, { name: 'Anna Müller' })).status).toBe(303)
+    expect((await claimsOf(await choose(env, second, { name: 'anna müller' })))?.handle).toBe('anna-mueller-2')
+    const third = cookiesOf(await signIn(env, {}, 'c@example.de'))
+    for (const name of ['', 'A', '!!!', '123']) expect((await choose(env, third, { name })).status).toBe(400)
+    expect((await choose(env, third, { name: 'Bert Schulz' })).status).toBe(303)
   })
 
   it('needs a session, and a form from this service', async () => {
     const env = makeEnv()
-    expect((await handle(post('/handle', { handle: 'anna' }), env)).status).toBe(303)
+    expect((await handle(post('/handle', { name: 'Anna Müller' }), env)).status).toBe(303)
     const jar = cookiesOf(await signIn(env, {}))
-    const foreign = await handle(post('/handle', { handle: 'anna' }, { origin: 'https://evil.example', cookie: cookieHeader({ id_session: jar.id_session }) }), env)
+    const foreign = await handle(post('/handle', { name: 'Anna Müller' }, { origin: 'https://evil.example', ...as(jar) }), env)
     expect(foreign.status).toBe(403)
   })
 
   it('shows up in the answer of /session', async () => {
     const env = makeEnv()
     const jar = cookiesOf(await signIn(env, {}))
-    await choose(env, jar, { handle: 'anna' })
-    const answer = await handle(get('/session', { cookie: cookieHeader({ id_session: jar.id_session }) }), env)
-    expect((await answer.json()).handle).toBe('anna')
+    await choose(env, jar, { name: 'Anna Müller' })
+    const answer = (await (await handle(get('/session', as(jar)), env)).json()) as { handle: string; name: string }
+    expect(answer.handle).toBe('anna-mueller')
+    expect(answer.name).toBe('Anna Müller')
+  })
+
+  it('keeps an old address and only adds the name to an account that has one without', async () => {
+    const env = makeEnv()
+    await env.DB.prepare('INSERT INTO accounts (id, email, handle, created_at) VALUES (?, ?, ?, ?)').bind('01aaaaaaaaaaaaaaaaaaaaaaaa', 'a@example.de', 'sven-fuchs', 0).run()
+    const response = await signIn(env, {}, 'a@example.de')
+    expect(response.headers.get('location')).toBe(`${ISSUER}/handle`)
+    const jar = cookiesOf(response)
+    const claims = await claimsOf(await choose(env, jar, { name: 'Sven Fuchs' }))
+    expect(claims?.handle).toBe('sven-fuchs')
+    expect(claims?.name).toBe('Sven Fuchs')
+  })
+})
+
+describe('the profile', () => {
+  const named = async (env: ReturnType<typeof makeEnv>, now = NOW) => {
+    const jar = cookiesOf(await signIn(env, { now: () => now }, 'a@example.de'))
+    await handle(post('/handle', { name: 'Anna Müller' }, { cookie: cookieHeader({ id_session: jar.id_session }) }), env, { now: () => now })
+    return { cookie: cookieHeader({ id_session: jar.id_session }) }
+  }
+
+  it('changes the name and keeps a phone number, private; the address stays, the token carries the new name', async () => {
+    const env = makeEnv()
+    const who = await named(env)
+    const page = await (await handle(get('/profile', who), env)).text()
+    expect(page).toContain('value="Anna Müller"')
+    const response = await handle(post('/profile', { name: 'Anna Meier', phone: '+49 5840 123 45' }, who), env)
+    expect(response.status).toBe(303)
+    const claims = await verify(cookiesOf(response).id_token, jwksOf(await loadKeys(key)), ISSUER, Date.now())
+    expect(claims?.name).toBe('Anna Meier')
+    expect(claims?.handle).toBe('anna-mueller')
+    expect(JSON.stringify(claims)).not.toContain('5840')
+    const again = await (await handle(get('/profile', who), env)).text()
+    expect(again).toContain('value="+49 5840 123 45"')
+    // the phone number is never part of /session
+    expect(JSON.stringify(await (await handle(get('/session', who), env)).json())).not.toContain('5840')
+  })
+
+  it('refuses a name that is none and a number that is none, and a phone number can be removed', async () => {
+    const env = makeEnv()
+    const who = await named(env)
+    expect((await handle(post('/profile', { name: '', phone: '' }, who), env)).status).toBe(400)
+    expect((await handle(post('/profile', { name: 'Anna', phone: '12' }, who), env)).status).toBe(400)
+    await handle(post('/profile', { name: 'Anna Müller', phone: '05840 12345' }, who), env)
+    await handle(post('/profile', { name: 'Anna Müller', phone: '' }, who), env)
+    expect(await (await handle(get('/profile', who), env)).text()).toContain('name="phone" value=""')
+  })
+
+  it('needs a session and a form from this service', async () => {
+    const env = makeEnv()
+    expect((await handle(get('/profile'), env)).status).toBe(303)
+    const who = await named(env)
+    expect((await handle(post('/profile', { name: 'Anna Müller' }, { origin: 'https://evil.example', ...who }), env)).status).toBe(403)
+  })
+
+  it('notes the last visit at most once an hour', async () => {
+    const env = makeEnv()
+    const who = await named(env, NOW)
+    const seen = async () => (await env.DB.prepare('SELECT last_seen_at AS t FROM accounts').first<{ t: number }>())!.t
+    expect(await seen()).toBe(NOW)
+    await handle(get('/session', who), env, { now: () => NOW + 30 * 60_000 })
+    expect(await seen()).toBe(NOW)
+    await handle(get('/session', who), env, { now: () => NOW + 61 * 60_000 })
+    expect(await seen()).toBe(NOW + 61 * 60_000)
   })
 })
 

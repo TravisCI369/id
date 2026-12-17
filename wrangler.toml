@@ -25,7 +25,7 @@ MAIL_FROM = "anmeldung@id.schnackenburg.de"
 MAIL_FROM_NAME = "Schnackenburg"
 # Helpers (addresses, comma separated) make accounts for people without a mail address at /helfen; INVITE_RETURN is where such a person lands after the link (e.g. the page "Meine Fotos").
 HELPER_EMAILS = "sven.fuchs@schnackenburg.de"
-INVITE_RETURN = "http://localhost:4001/mein/"
+INVITE_RETURN = "http://localhost:4001/"
 
 [env.dev]
 workers_dev = false
@@ -45,7 +45,7 @@ MAIL_FROM = "anmeldung@id.schnackenburg.de"
 MAIL_FROM_NAME = "Schnackenburg"
 # Helpers (addresses, comma separated) make accounts for people without a mail address at /helfen; INVITE_RETURN is where such a person lands after the link (e.g. the page "Meine Fotos").
 HELPER_EMAILS = ""
-INVITE_RETURN = ""
+INVITE_RETURN = "https://fotos.dev.schnackenburg.de/"
 
 [env.production]
 workers_dev = false

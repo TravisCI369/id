@@ -17,15 +17,15 @@
 
 import { brevoMailer, loginMail, logMailer, type Mailer } from './mail.js'
 import {
-  confirmPage, handlePage, helpPage, invalidLinkPage, invitePage, loginPage, mailFailedPage, notAllowedPage, sentPage, signedInPage, tooManyPage,
+  confirmPage, helpPage, invalidLinkPage, invitePage, loginPage, mailFailedPage, namePage, notAllowedPage, profilePage, sentPage, signedInPage, tooManyPage,
 } from './pages.js'
 import { qrSvg } from './qr.js'
 import {
   accountByEmail, accountById, cleanUp, consumeCode, consumeInvite, consumeLoginToken, createAccount, createInvite, createLoginToken, createSession, deleteSession,
-  extendSession, helpedAccount, helpedAccounts, HELPED_SESSION_TTL, inviteAccount, openInviteNonce, recordRequest, requestCounts, sessionAccount, setHandle, setHidden, SESSION_TTL, LOGIN_TTL, type Account, type D1Database,
+  extendSession, helpedAccount, helpedAccounts, HELPED_SESSION_TTL, inviteAccount, openInviteNonce, profileOf, recordRequest, requestCounts, saveProfile, sessionAccount, setHandle, setHidden, touchSeen, SESSION_TTL, LOGIN_TTL, type Account, type D1Database,
 } from './store.js'
 import { jwksOf, loadKeys, sign, type Keys } from './tokens.js'
-import { cookie, handleFromName, inviteToken, handleReserved, normalizeEmail, normalizeHandle, originAllowed, randomCode, randomToken, readCookie, safeReturn, sha256, splitList, ulid } from './util.js'
+import { cookie, handleFromName, inviteToken, handleReserved, normalizeEmail, originAllowed, randomCode, randomToken, readCookie, safeReturn, sha256, splitList, ulid } from './util.js'
 import { TOKEN_TTL } from './ttl.js'
 
 export interface Env {
@@ -103,7 +103,7 @@ const sameMachine = (value: string | undefined): string | undefined => {
 
   const issueToken = async (account: Account, keys: Keys): Promise<string> => {
     const iat = Math.floor(now / 1000)
-    return sign({ iss: tokenIssuer, sub: account.id, iat, exp: iat + TOKEN_TTL, ...(account.handle ? { handle: account.handle } : {}) }, keys)
+    return sign({ iss: tokenIssuer, sub: account.id, iat, exp: iat + TOKEN_TTL, ...(account.handle ? { handle: account.handle } : {}), ...(account.name ? { name: account.name } : {}) }, keys)
   }
 
   /** The headers that let a page of an allowed origin read the answer (and send the cookies with the call). */
@@ -119,12 +119,29 @@ const sameMachine = (value: string | undefined): string | undefined => {
 
   const isHelper = (account: Account | null): boolean => !!account?.email && splitList(env.HELPER_EMAILS).map((e) => e.toLowerCase()).includes(account.email)
 
+/** The handle of a person comes from the name: that name, or with a number when somebody else has it. False if no handle can be made of it. */
+  const giveHandle = async (accountId: string, name: string): Promise<boolean> => {
+    const base = handleFromName(name)
+    if (!base) return false
+    for (let n = 1; n <= 50; n++) {
+      const suffix = n === 1 ? '' : `-${n}`
+      const handle = base.slice(0, 30 - suffix.length).replace(/-+$/, '') + suffix
+      if (!handleReserved(handle) && (await setHandle(env.DB, accountId, handle)) !== 'taken') return true
+    }
+    return false
+  }
+
+  /** What was typed as a name: single spaces, at most 80 characters; it must have letters in it. */
+  const cleanName = (value: unknown): string => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)
+  const validName = (name: string): boolean => name.length >= 2 && /\p{L}/u.test(name)
+
   /** Starts a session for the account: both cookies, then on to the choice of a name, or back to where the person came from. */
   const startSession = async (account: Account, returnTo: string | null, ttl: number): Promise<Response> => {
     const secret = randomToken()
     await createSession(env.DB, await sha256(secret), account.id, now, ttl)
-    // Somebody without a name chooses one first, then goes on to where they came from.
-    const next = account.handle ? (returnTo ?? `${issuer}/`) : `${issuer}/handle${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ''}`
+    await touchSeen(env.DB, account.id, now)
+    // Somebody without a name gives one first, then goes on to where they came from.
+    const next = account.name ? (returnTo ?? `${issuer}/`) : `${issuer}/handle${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ''}`
     const headers = new Headers({ location: next, 'cache-control': 'no-store' })
     headers.append('set-cookie', sessionCookie(secret, ttl / 1000))
     headers.append('set-cookie', tokenCookie(await issueToken(account, await loadKeys(env.JWT_PRIVATE_KEY)), TOKEN_TTL))
@@ -167,7 +184,7 @@ const sameMachine = (value: string | undefined): string | undefined => {
 
     if (request.method === 'GET' && url.pathname === '/') {
       const account = await sessionOf()
-      if (account) return signedInPage(account.email ?? account.note ?? account.handle ?? '', isHelper(account))
+      if (account) return signedInPage(account.name ?? account.email ?? account.note ?? account.handle ?? '', isHelper(account))
       return loginPage(safeReturn(url.searchParams.get('return'), patterns))
     }
 
@@ -257,16 +274,6 @@ const sameMachine = (value: string | undefined): string | undefined => {
       const account = await sessionOf()
       if (!account) return Response.redirect(`${issuer}/`, 303)
       if (!isHelper(account)) return notAllowedPage(account.email ?? '')
-      // The handle of a helped person comes from the name the helper typed: that name, or with a number when somebody else has it.
-      const giveHandle = async (accountId: string, name: string): Promise<void> => {
-        const base = handleFromName(name)
-        if (!base) return
-        for (let n = 1; n <= 50; n++) {
-          const suffix = n === 1 ? '' : `-${n}`
-          const handle = base.slice(0, 30 - suffix.length).replace(/-+$/, '') + suffix
-          if (!handleReserved(handle) && (await setHandle(env.DB, accountId, handle)) !== 'taken') return
-        }
-      }
       const showLink = (token: string, note: string): Response => {
         const link = `${issuer}/einladung?token=${token}`
         return invitePage(note, link, qrSvg(link))
@@ -295,6 +302,7 @@ const sameMachine = (value: string | undefined): string | undefined => {
         if (!handleFromName(note)) return helpPage(await helpedAccounts(env.DB, now), note ? 'Ungültiger Name' : 'Name fehlt', note)
         const id = ulid(now)
         await createAccount(env.DB, id, null, now, note, account.id)
+        await saveProfile(env.DB, id, { name: note }, now)
         const made = await helpedAccount(env.DB, id)
         if (!made) throw new Error('The account could not be made')
         return newLink(made, note)
@@ -313,29 +321,57 @@ const sameMachine = (value: string | undefined): string | undefined => {
       }
     }
 
+// --- the name: asked once of somebody who has none (and the handle for the address of their page is made of it) ---
     if (url.pathname === '/handle' && (request.method === 'GET' || request.method === 'POST')) {
       const account = await sessionOf()
       if (!account) return Response.redirect(`${issuer}/`, 303)
       if (request.method === 'GET') {
         const returnTo = safeReturn(url.searchParams.get('return'), patterns)
-        return account.handle ? Response.redirect(returnTo ?? `${issuer}/`, 303) : handlePage(returnTo)
+        return account.name ? Response.redirect(returnTo ?? `${issuer}/`, 303) : namePage(returnTo)
       }
       if (!fromHere) return new Response('Forbidden', { status: 403 })
       const form = await request.formData()
       const returnTo = safeReturn(form.get('return'), patterns)
-      const typed = String(form.get('handle') ?? '')
-      const handle = normalizeHandle(typed)
-      if (!handle) return handlePage(returnTo, 'Ungültiger Name', typed)
-      if (handleReserved(handle)) return handlePage(returnTo, 'Vergeben', typed)
-      const result = await setHandle(env.DB, account.id, handle)
-      if (result === 'taken') return handlePage(returnTo, 'Vergeben', typed)
+      let named = account
+      // A name that is set stays; it is changed in the profile.
+      if (!account.name) {
+        const typed = String(form.get('name') ?? '')
+        const name = cleanName(typed)
+        if (!validName(name) || (!account.handle && !(await giveHandle(account.id, name)))) return namePage(returnTo, 'Ungültiger Name', typed)
+        await saveProfile(env.DB, account.id, { name }, now)
+        named = (await accountById(env.DB, account.id)) ?? account
+      }
       const headers = new Headers({ location: returnTo ?? `${issuer}/`, 'cache-control': 'no-store' })
-      const named = (await accountById(env.DB, account.id)) ?? account
       headers.append('set-cookie', tokenCookie(await issueToken(named, await loadKeys(env.JWT_PRIVATE_KEY)), TOKEN_TTL))
       return new Response(null, { status: 303, headers })
     }
 
+    // --- the profile: the name, and a phone number if the person gives one (private) ---
+    if (url.pathname === '/profile' && (request.method === 'GET' || request.method === 'POST')) {
+      const account = await sessionOf()
+      if (!account) return Response.redirect(`${issuer}/`, 303)
+      if (!account.name) return Response.redirect(`${issuer}/handle`, 303)
+      if (request.method === 'GET') {
+        const profile = await profileOf(env.DB, account.id)
+        return profilePage(profile.name ?? '', profile.phone ?? '')
+      }
+      if (!fromHere) return new Response('Forbidden', { status: 403 })
+      const form = await request.formData()
+      const typedName = String(form.get('name') ?? '')
+      const typedPhone = String(form.get('phone') ?? '')
+      const name = cleanName(typedName)
+      const phone = typedPhone.replace(/[^\d+()/\s.-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 30)
+      if (!validName(name)) return profilePage(typedName, typedPhone, 'Ungültiger Name')
+      if (phone && phone.replace(/\D/g, '').length < 5) return profilePage(typedName, typedPhone, 'Ungültige Nummer')
+      await saveProfile(env.DB, account.id, { name, phone: phone || null }, now)
+      const headers = new Headers({ location: `${issuer}/`, 'cache-control': 'no-store' })
+      const saved = (await accountById(env.DB, account.id)) ?? account
+      headers.append('set-cookie', tokenCookie(await issueToken(saved, await loadKeys(env.JWT_PRIVATE_KEY)), TOKEN_TTL))
+      return new Response(null, { status: 303, headers })
+    }
+
     if (request.method === 'GET' && url.pathname === '/session') {
+
       if (!fromAllowed) return new Response('Forbidden', { status: 403 })
       const account = await sessionOf()
       if (!account) {
@@ -343,6 +379,7 @@ const sameMachine = (value: string | undefined): string | undefined => {
         headers.append('set-cookie', tokenCookie('', 0))
         return new Response('{}', { status: 401, headers })
       }
+      await touchSeen(env.DB, account.id, now)
       const keys = await loadKeys(env.JWT_PRIVATE_KEY)
       const headers = new Headers({ ...cors(), 'content-type': 'application/json', 'cache-control': 'no-store' })
       // Every use lets the session live on, and the cookie with it.
@@ -350,7 +387,7 @@ const sameMachine = (value: string | undefined): string | undefined => {
       const ttl = secret ? await extendSession(env.DB, await sha256(secret), now) : null
       if (secret && ttl) headers.append('set-cookie', sessionCookie(secret, ttl / 1000))
       headers.append('set-cookie', tokenCookie(await issueToken(account, keys), TOKEN_TTL))
-      return new Response(JSON.stringify({ sub: account.id, handle: account.handle, exp: Math.floor(now / 1000) + TOKEN_TTL }), { status: 200, headers })
+      return new Response(JSON.stringify({ sub: account.id, handle: account.handle, name: account.name, exp: Math.floor(now / 1000) + TOKEN_TTL }), { status: 200, headers })
     }
 
     if (request.method === 'POST' && url.pathname === '/logout') {

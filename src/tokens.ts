@@ -13,6 +13,8 @@ export interface Claims {
   iat: number
   exp: number
   handle?: string
+  /** The name of the person, as they gave it. */
+  name?: string
 }
 
 export interface Jwk {

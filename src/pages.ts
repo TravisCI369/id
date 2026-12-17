@@ -23,6 +23,8 @@ ul.people a { color: inherit; text-decoration: underline; text-decoration-color:
 ul.people form { display: block; flex: none; }
 ul.people .acts { display: flex; gap: 0.4rem; flex: none; }
 ul.people li.gone { color: var(--muted); }
+ul.people .who { display: grid; min-width: 0; gap: 0.1rem; }
+form.profile .meta { margin: 0; }
 ul.people .pill { min-height: 0; padding: 0.2rem 0.75rem; font-size: 0.82rem; white-space: nowrap; }
 `
 
@@ -60,6 +62,9 @@ ${body}
     },
   })
 }
+
+/** A day as the helpers read it: 17.12. */
+const day = (ms: number): string => new Intl.DateTimeFormat('de-DE', { day: 'numeric', month: 'numeric', timeZone: 'Europe/Berlin' }).format(ms)
 
 const hidden = (name: string, value: string | null | undefined): string => (value ? `<input type="hidden" name="${name}" value="${h(value)}">` : '')
 const error = (text?: string): string => (text ? `<p class="status error">${h(text)}</p>` : '')
@@ -149,28 +154,45 @@ export const invalidLinkPage = (): Response => page('Link ungültig', '<h1>Link 
 export const signedInPage = (who: string, helper = false): Response =>
   page(
     'Angemeldet',
-    `<h1>Angemeldet</h1><p>${h(who)}</p><form method="post" action="/logout">${helper ? '<a class="pill" href="/helfen">Anmelden helfen</a>' : ''}<button class="pill" type="submit">Abmelden</button></form>`,
+    `<h1>Angemeldet</h1><p>${h(who)}</p><form method="post" action="/logout"><a class="pill" href="/profile">Profil</a>${helper ? '<a class="pill" href="/helfen">Anmelden helfen</a>' : ''}<button class="pill" type="submit">Abmelden</button></form>`,
   )
 
-export const handlePage = (returnTo: string | null, message?: string, value = ''): Response =>
+/** The name of the person, asked once after the first sign-in (and of an older account that has a handle but no name). */
+export const namePage = (returnTo: string | null, message?: string, value = ''): Response =>
   page(
-    'Name wählen',
-    `<h1>Name wählen</h1>
+    'Name',
+    `<h1>Name</h1>
 ${error(message)}<form method="post" action="/handle">
-<input class="field" type="text" name="handle" value="${h(value)}" placeholder="Name" autocomplete="username" autofocus required>
+<input class="field" type="text" name="name" value="${h(value)}" placeholder="Vor- und Nachname" maxlength="80" autocomplete="name" autofocus required>
 ${hidden('return', returnTo)}<button class="button block" type="submit">Weiter</button>
 </form>`,
+    message ? 400 : 200,
+  )
+
+/** What the person can change: the name and a phone number (private). */
+export const profilePage = (name: string, phone: string, message?: string): Response =>
+  page(
+    'Profil',
+    `<h1>Profil</h1>
+${error(message)}<form class="profile" method="post" action="/profile">
+<input class="field" type="text" name="name" value="${h(name)}" placeholder="Name" aria-label="Name" maxlength="80" autocomplete="name" required>
+<input class="field" type="tel" name="phone" value="${h(phone)}" placeholder="Telefon" aria-label="Telefon" maxlength="30" autocomplete="tel">
+<button class="button block" type="submit">Speichern</button>
+</form>
+<p></p><a class="back" href="/">← Zurück</a>`,
     message ? 400 : 200,
   )
 
 /** The helpers' page: make an account for somebody without a mail address, and a new link for one that exists. */
 export const helpPage = (accounts: HelpedAccount[], message?: string, name = '', showAll = false): Response => {
   const row = (a: HelpedAccount): string => {
-    const label = h(a.note ?? a.handle ?? '')
+    const label = h(a.name ?? a.note ?? a.handle ?? '')
+    const meta = [a.phone, a.seen ? `zuletzt ${day(a.seen)}` : null].filter((t): t is string => !!t).map((t) => h(t)).join(' · ')
     const id = `<input type="hidden" name="account" value="${h(a.id)}">`
     const act = (path: string, text: string, aria = ''): string => `<form method="post" action="/helfen/${path}">${id}<button class="pill" type="submit"${aria ? ` aria-label="${aria}"` : ''}>${text}</button></form>`
     const acts = act('link', 'Neuer Link') + (a.hidden ? act('einblenden', 'Einblenden') : act('ausblenden', '×', 'Ausblenden'))
-    return `<li${a.hidden ? ' class="gone"' : ''}>${a.open ? `<a href="/helfen/einladung?account=${h(a.id)}">${label}</a>` : `<span>${label}</span>`}<div class="acts">${acts}</div></li>`
+    const who = `<div class="who">${a.open ? `<a href="/helfen/einladung?account=${h(a.id)}">${label}</a>` : `<span>${label}</span>`}${meta ? `<span class="meta">${meta}</span>` : ''}</div>`
+    return `<li${a.hidden ? ' class="gone"' : ''}>${who}<div class="acts">${acts}</div></li>`
   }
   const shown = showAll ? accounts : accounts.filter((a) => !a.hidden)
   const toggle = accounts.some((a) => a.hidden) ? `<p><a class="back" href="${showAll ? '/helfen' : '/helfen?alle'}">${showAll ? 'Ausgeblendete verbergen' : 'Alle anzeigen'}</a></p>` : ''

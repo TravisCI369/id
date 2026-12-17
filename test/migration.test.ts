@@ -24,3 +24,22 @@ describe('the migration of the codes and helpers', () => {
     expect(() => db.exec("INSERT INTO sessions (token_hash, account_id, created_at, expires_at) VALUES ('s2', 'nobody', 1, 2)")).toThrow()
   })
 })
+
+describe('the migration of the profiles', () => {
+  it('makes the name a helper typed the name of the person, and keeps the rest', () => {
+    const db = new DatabaseSync(':memory:')
+    db.exec('PRAGMA foreign_keys = ON')
+    for (const name of ['0001_init.sql', '0002_codes_and_helpers.sql', '0003_invite_nonce.sql', '0004_helper_hidden.sql']) {
+      try {
+        db.exec(sql(name))
+      } catch {
+        /* a migration this test does not need under another name */
+      }
+    }
+    db.exec("INSERT INTO accounts (id, email, handle, created_at) VALUES ('a1', 'anna@example.de', 'anna', 1)")
+    db.exec("INSERT INTO accounts (id, email, created_at, note, created_by) VALUES ('a2', NULL, 1, 'Frau Meier', 'a1')")
+    db.exec(sql('0005_profiles.sql'))
+    expect(db.prepare('SELECT account_id, name, phone FROM profiles').all()).toEqual([{ account_id: 'a2', name: 'Frau Meier', phone: null }])
+    expect(db.prepare('SELECT last_seen_at FROM accounts WHERE id = ?').get('a1')).toEqual({ last_seen_at: null })
+  })
+})
