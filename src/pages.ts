@@ -5,7 +5,16 @@ import { STYLE } from './shared-style.js'
 import type { HelpedAccount } from './store.js'
 import { escapeHtml as h } from './util.js'
 
+/** Set while building (scripts/build-info.mjs, wrangler --define); absent in tests. */
+declare const BUILD_INFO: string | undefined
+
 const LOCAL = `
+.build { display: flex; align-items: center; gap: var(--space-2); max-width: 26rem; margin: 0 auto; padding: 0 var(--space-5) var(--space-5); color: var(--muted); font-size: 12px; }
+.build input { position: absolute; opacity: 0; pointer-events: none; }
+.build label { display: inline-flex; cursor: pointer; opacity: 0.6; }
+.build label:hover, .build input:checked + label, .build input:focus-visible + label { opacity: 1; }
+.build span { display: none; }
+.build input:checked ~ span { display: inline; }
 main.card { max-width: 26rem; margin: var(--edge) auto 4rem; padding: var(--space-5); border-radius: var(--radius-3xl); background: var(--surface); }
 main.card form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); margin: 0; }
 main.card p { margin: 0 0 var(--space-4); overflow-wrap: anywhere; }
@@ -36,7 +45,7 @@ export function page(title: string, body: string, status = 200, script?: string)
 <body>
 <main class="card">
 ${body}
-</main>${script ? `\n<script nonce="${nonce}">${script}</script>` : ''}
+</main>${typeof BUILD_INFO === 'string' ? `\n<footer class="build"><input type="checkbox" id="build" aria-label="Bauinformationen"><label for="build" title="Bauinformationen"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 7.2v4M8 4.8v.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></label><span>${h(BUILD_INFO)}</span></footer>` : ''}${script ? `\n<script nonce="${nonce}">${script}</script>` : ''}
 </body>
 </html>
 `
