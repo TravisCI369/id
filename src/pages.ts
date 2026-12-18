@@ -92,11 +92,16 @@ ${hidden('ticket', ticket)}${hidden('return', returnTo)}<button class="button bu
 
 /**
  * Six boxes, one digit each, that behave as one field: typing moves on, backspace moves back, a pasted or auto-filled code is spread over the boxes,
- * and the form is sent when the sixth is filled. Without the script the boxes are tabbed through and the button sends them.
+ * and the form is sent when the sixth is filled, once: a second send would cancel the first, which has used the code up, and show "wrong". Without the script the boxes are tabbed through and the button sends them.
  */
 const DIGITS_SCRIPT = `
 const form = document.forms[0]
 const boxes = [...form.querySelectorAll('.digits input')]
+let sent = false
+form.addEventListener('submit', (event) => {
+  if (sent) event.preventDefault()
+  sent = true
+})
 const spread = (from, text) => {
   const digits = text.replace(/\\D/g, '')
   if (!digits) return

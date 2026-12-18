@@ -544,6 +544,7 @@ describe('the code in the mail', () => {
   it('puts the one script of the page (spreading a pasted code over the boxes) under a nonce', async () => {
     const { html } = await ask(makeEnv())
     expect(html).toMatch(/<script nonce="[^"]+">[\s\S]*requestSubmit/)
+    expect(html).toContain('if (sent) event.preventDefault()')
   })
 
   it('uses the link up, and the link the code', async () => {
